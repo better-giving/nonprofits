@@ -1,11 +1,4 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import {
-  FIREWALL_RATE_LIMIT_IDS,
-  type FirewallCheck,
-  firewallLimiters,
-  firewallRateLimiter,
-  type Limiters,
-} from "./firewall-limiter.ts";
 import { ROWS_WRITTEN } from "./quota.ts";
 import {
   failingDb,
@@ -17,6 +10,13 @@ import {
   testApi,
   usageRows,
 } from "./test-support.ts";
+import {
+  bindingRateLimiter,
+  type Limiters,
+  RATE_LIMIT_BINDINGS,
+  type RateLimitBinding,
+  workersLimiters,
+} from "./workers-limiter.ts";
 
 let api: TestApi;
 
@@ -27,28 +27,33 @@ async function start(options?: TestApiOptions) {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  vi.unstubAllEnvs();
   await api.dispose();
 });
 
-type Verdict = Awaited<ReturnType<FirewallCheck>> | Error;
+type Verdict = { success: boolean } | Error | undefined;
 
 /**
- * A Firewall that answers each rule with its verdict in `verdicts` (not
- * limited when absent) and records every check it was asked.
+ * An `env` of Workers Rate Limiting bindings that answer each with its
+ * verdict in `verdicts` (a pass when absent), and record every key asked.
  */
-function stubFirewall(verdicts: Partial<Record<keyof Limiters, Verdict>>) {
-  const checks: { rateLimitId: string; rateLimitKey: string }[] = [];
-  const check: FirewallCheck = async (rateLimitId, { rateLimitKey }) => {
-    checks.push({ rateLimitId, rateLimitKey });
-    const limiter = (
-      Object.keys(FIREWALL_RATE_LIMIT_IDS) as (keyof Limiters)[]
-    ).find((name) => FIREWALL_RATE_LIMIT_IDS[name] === rateLimitId);
-    const verdict = limiter && verdicts[limiter];
-    if (verdict instanceof Error) throw verdict;
-    return verdict ?? { rateLimited: false };
-  };
-  return { limiters: firewallLimiters(check), checks };
+function stubBindings(verdicts: Partial<Record<keyof Limiters, Verdict>>) {
+  const checks: { binding: string; key: string }[] = [];
+  const env: Record<string, RateLimitBinding> = {};
+  for (const limiter of Object.keys(
+    RATE_LIMIT_BINDINGS,
+  ) as (keyof Limiters)[]) {
+    const binding = RATE_LIMIT_BINDINGS[limiter];
+    env[binding] = {
+      async limit({ key }) {
+        checks.push({ binding, key });
+        const verdict =
+          limiter in verdicts ? verdicts[limiter] : { success: true };
+        if (verdict instanceof Error) throw verdict;
+        return verdict as { success: boolean };
+      },
+    };
+  }
+  return { limiters: workersLimiters(env), checks };
 }
 
 function lookup(headers: Record<string, string>) {
@@ -70,7 +75,7 @@ function mcpInitialize(headers: Record<string, string>) {
       params: {
         protocolVersion: "2025-06-18",
         capabilities: {},
-        clientInfo: { name: "firewall-test", version: "1.0.0" },
+        clientInfo: { name: "rate-limit-test", version: "1.0.0" },
       },
     }),
   });
@@ -88,7 +93,7 @@ async function keyedLookup(api: TestApi) {
 
 /**
  * Each limiter, a request that reaches it with every limiter before it
- * passing, and what its rule is asked to count that request against: the
+ * passing, and what its binding is asked to count that request against: the
  * key's id, or the client's `ip:` subject.
  */
 const LIMITED: {
@@ -127,12 +132,12 @@ const LIMITED: {
   },
 ];
 
-describe("the per-minute limiters on Vercel Firewall rules, the Firewall stubbed", () => {
+describe("the per-minute limiters on Workers Rate Limiting bindings, the bindings stubbed", () => {
   test.each(LIMITED)(
     "$limiter refused: the request is a 429 with the in-memory limiter's code, message and Retry-After, counted nowhere",
     async ({ limiter, send, bucket, detail }) => {
-      const firewall = stubFirewall({ [limiter]: { rateLimited: true } });
-      await start({ limiters: firewall.limiters });
+      const bindings = stubBindings({ [limiter]: { success: false } });
+      await start({ limiters: bindings.limiters });
 
       const { response, keyId } = await send(api);
 
@@ -145,19 +150,19 @@ describe("the per-minute limiters on Vercel Firewall rules, the Firewall stubbed
         code: "per_minute_limit_exceeded",
         detail,
       });
-      const asked = firewall.checks.find(
-        (c) => c.rateLimitId === FIREWALL_RATE_LIMIT_IDS[limiter],
+      const asked = bindings.checks.find(
+        (c) => c.binding === RATE_LIMIT_BINDINGS[limiter],
       );
-      if (bucket === "key") expect(asked?.rateLimitKey).toBe(keyId);
-      else expect(asked?.rateLimitKey).toMatch(/^ip:/);
+      if (bucket === "key") expect(asked?.key).toBe(keyId);
+      else expect(asked?.key).toMatch(/^ip:/);
       expect(await usageRows(api)).toBe(0);
     },
   );
 
-  test("a client over the keyed-request rule is refused before its key is read", async () => {
-    const firewall = stubFirewall({ keyedRequests: { rateLimited: true } });
+  test("a client over the keyed-request binding is refused before its key is read", async () => {
+    const bindings = stubBindings({ keyedRequests: { success: false } });
     await start({
-      limiters: firewall.limiters,
+      limiters: bindings.limiters,
       appDbAs: (db) => failingDb(db, /apikey/),
     });
 
@@ -167,13 +172,13 @@ describe("the per-minute limiters on Vercel Firewall rules, the Firewall stubbed
     });
 
     expect(response.status).toBe(429);
-    expect(firewall.checks.map((c) => c.rateLimitId)).toStrictEqual([
-      FIREWALL_RATE_LIMIT_IDS.keyedRequests,
+    expect(bindings.checks.map((c) => c.binding)).toStrictEqual([
+      RATE_LIMIT_BINDINGS.keyedRequests,
     ]);
   });
 
   test("a served request writes the rows it writes over the in-memory limiters", async () => {
-    await start({ limiters: stubFirewall({}).limiters });
+    await start({ limiters: stubBindings({}).limiters });
 
     const keyless = await rowsWrittenBy(api, () => lookup(freshClient()));
     const { key } = await insertKey(api);
@@ -189,20 +194,14 @@ describe("the per-minute limiters on Vercel Firewall rules, the Firewall stubbed
 });
 
 describe("a limiter that can't answer fails closed", () => {
-  const FAILURES: [string, Verdict][] = [
-    ["its rule isn't published", { rateLimited: false, error: "not-found" }],
-    ["the Firewall blocks the check", { rateLimited: true, error: "blocked" }],
-    ["the check call fails", new Error("fetch failed")],
-  ];
-  const CASES = LIMITED.flatMap(({ limiter, send }) =>
-    FAILURES.map(([failure, verdict]) => ({ limiter, send, failure, verdict })),
-  );
-
-  test.each(CASES)(
-    "$limiter, when $failure: a 503 auth_unavailable problem, never a pass, counted nowhere",
-    async ({ limiter, send, verdict }) => {
+  test.each(LIMITED)(
+    "$limiter, when its binding call fails: a 503 auth_unavailable problem, never a pass, counted nowhere",
+    async ({ limiter, send }) => {
       const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-      await start({ limiters: stubFirewall({ [limiter]: verdict }).limiters });
+      await start({
+        limiters: stubBindings({ [limiter]: new Error("binding unreachable") })
+          .limiters,
+      });
 
       const { response } = await send(api);
 
@@ -215,41 +214,71 @@ describe("a limiter that can't answer fails closed", () => {
       expect(await usageRows(api)).toBe(0);
     },
   );
-});
 
-describe("off Vercel, the SDK-backed limiters call nothing", () => {
-  test.each(["test", "development", undefined])(
-    "under NODE_ENV=%s a check throws before any request, where the SDK would pass it unasked",
-    async (nodeEnv) => {
-      vi.stubEnv("NODE_ENV", nodeEnv);
-      const fetched = vi.spyOn(globalThis, "fetch");
+  test.each(LIMITED)(
+    "$limiter, when the Worker has no such binding: a 503 auth_unavailable problem",
+    async ({ limiter, send }) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { [RATE_LIMIT_BINDINGS[limiter]]: _, ...rest } = Object.fromEntries(
+        Object.values(RATE_LIMIT_BINDINGS).map((name) => [
+          name,
+          { limit: async () => ({ success: true }) },
+        ]),
+      );
+      await start({ limiters: workersLimiters(rest) });
 
-      await expect(
-        firewallRateLimiter("keyless-burst").limit({ key: "ip:x" }),
-      ).rejects.toThrow('NODE_ENV is not "production"');
-      expect(fetched).not.toHaveBeenCalled();
+      const { response } = await send(api);
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ code: "auth_unavailable" });
+      expect(await usageRows(api)).toBe(0);
     },
   );
+});
 
-  test("under NODE_ENV=production with no Vercel request context a check throws before any request", async () => {
-    vi.stubEnv("NODE_ENV", "production");
-    const fetched = vi.spyOn(globalThis, "fetch");
+describe("bindingRateLimiter", () => {
+  test("passes the key to the binding and reports its success", async () => {
+    const asked: string[] = [];
+    const limiter = bindingRateLimiter("KEY_BURST", {
+      async limit({ key }) {
+        asked.push(key);
+        return { success: key === "ip:ok" };
+      },
+    });
 
-    await expect(
-      firewallRateLimiter("keyless-burst").limit({ key: "ip:x" }),
-    ).rejects.toThrow("`headers` or `request` options are required");
-    expect(fetched).not.toHaveBeenCalled();
+    expect(await limiter.limit({ key: "ip:ok" })).toStrictEqual({
+      success: true,
+    });
+    expect(await limiter.limit({ key: "ip:over" })).toStrictEqual({
+      success: false,
+    });
+    expect(asked).toStrictEqual(["ip:ok", "ip:over"]);
   });
 
-  test("the app over them refuses a request with 503 auth_unavailable and makes no call", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const fetched = vi.spyOn(globalThis, "fetch");
-    await start({ limiters: firewallLimiters() });
+  test.each([
+    ["no answer", undefined],
+    ["an answer without success", {}],
+    ["a success that isn't true", { success: "yes" }],
+  ])("%s refuses the request", async (_, answer) => {
+    const limiter = bindingRateLimiter("KEY_BURST", {
+      limit: async () => answer as { success: boolean },
+    });
 
-    const response = await lookup(freshClient());
+    expect(await limiter.limit({ key: "ip:x" })).toStrictEqual({
+      success: false,
+    });
+  });
 
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({ code: "auth_unavailable" });
-    expect(fetched).not.toHaveBeenCalled();
+  test("a call that throws rejects, and an absent binding rejects naming it", async () => {
+    await expect(
+      bindingRateLimiter("KEY_BURST", {
+        limit: async () => {
+          throw new Error("down");
+        },
+      }).limit({ key: "ip:x" }),
+    ).rejects.toThrow("down");
+    await expect(
+      bindingRateLimiter("KEY_BURST", undefined).limit({ key: "ip:x" }),
+    ).rejects.toThrow("rate limit KEY_BURST: no such binding");
   });
 });

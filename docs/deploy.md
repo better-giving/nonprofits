@@ -1,21 +1,21 @@
 # Deploy your own
 
-This guide takes a fork of this repository to a running copy on your own Vercel and Turso accounts: the api serving REST and MCP on a `vercel.app` address, Turso databases holding the keys and the IRS data, a monthly GitHub Actions import that rebuilds the data, and API keys you issue with the CLI.
+This guide takes a fork of this repository to a running copy on your own Cloudflare and Turso accounts: the api serving REST and MCP from a Cloudflare Worker, Turso databases holding the keys and the IRS data, a monthly GitHub Actions import that rebuilds the data, and API keys you issue with the CLI.
 
-Commands run from the repository root. Replace every `<placeholder>`. Steps 2 to 12 act on your Turso, GitHub and Vercel accounts; nothing in this repository runs them for you.
+Commands run from the repository root. Replace every `<placeholder>`. Steps 2 to 11 act on your Turso, GitHub and Cloudflare accounts; nothing in this repository runs them for you.
 
 ## Before you start
 
-- **Vercel account on Pro** ($20 a month), which this guide was written against. The api runs as one Vercel Function in US East (the region in `packages/api/vercel.json`), a daily Vercel Cron job keeps it tidy, and four Vercel Firewall rate-limit rules enforce its per-minute limits. The Firewall bills each rate-limit check past the plan's included usage (about $0.50 per million; at most two checks a request): see [WAF rate limiting](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting).
+- **Cloudflare account.** The api is one Worker, `nonprofits-api`, built with Vite+ and deployed with the [`cf` CLI](https://developers.cloudflare.com/cf/) from `packages/api/cloudflare.config.ts`; there is no Wrangler file. The same file sets its daily Cron Trigger and its four rate-limit bindings. Check the [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) for your plan first: the Free plan caps CPU time at 10 ms a request, and the Paid plan allows far more.
 - **Turso account on the free plan.** It holds the data with little room to spare: [The free Turso plan](#the-free-turso-plan) below says what it allows and what happens at its limits.
 - **GitHub account** with a fork of this repository.
-- **Node 24** (`.nvmrc`), **pnpm** (the version in `package.json`'s `packageManager`; `corepack enable` provides it), `git`, `openssl`, and the [Turso CLI](https://docs.turso.tech/cli/installation). The [GitHub CLI](https://cli.github.com) is optional (step 5 shows its commands beside the dashboard's), and step 10's cron check uses the [Vercel CLI](https://vercel.com/docs/cli).
+- **Node 24** (`.nvmrc`), **pnpm** (the version in `package.json`'s `packageManager`; `corepack enable` provides it), `git`, `openssl`, and the [Turso CLI](https://docs.turso.tech/cli/installation). The [GitHub CLI](https://cli.github.com) is optional (step 5 shows its commands beside the dashboard's). The `cf` CLI comes with `pnpm install`, as a devDependency of `packages/api`.
 
 Secrets never go in the repository: it is public, and so is your fork. Each lives in one of three places:
 
 | Secret | Where it lives | What it's for |
 | --- | --- | --- |
-| `TURSO_APP_DB_URL`, `TURSO_APP_DB_TOKEN`, `TURSO_DATA_DB_TOKEN`, `IP_HASH_SECRET`, `BETTER_AUTH_SECRET`, `ADMIN_TOKEN`, `CRON_SECRET`, `GITHUB_DISPATCH_TOKEN` | Vercel environment variables, Production only | The deployed api; `packages/api/.env.example` says what each one does |
+| `TURSO_APP_DB_URL`, `TURSO_APP_DB_TOKEN`, `TURSO_DATA_DB_TOKEN`, `IP_HASH_SECRET`, `BETTER_AUTH_SECRET`, `ADMIN_TOKEN`, `GITHUB_DISPATCH_TOKEN` | Worker secrets on `nonprofits-api` | The deployed api; `packages/api/.env.example` says what each one does |
 | `TURSO_APP_DB_URL`, `TURSO_APP_DB_TOKEN`, `TURSO_PLATFORM_TOKEN`, `TURSO_ORG`, `TURSO_GROUP` | GitHub Actions repository secrets | The monthly import |
 | `ADMIN_TOKEN` and `BETTER_AUTH_SECRET`, with local values | `packages/api/.env.local` (gitignored) | The local api and the key CLI only; never uploaded |
 
@@ -36,7 +36,7 @@ turso group create nonprofits --location aws-us-east-1
 turso db create nonprofits-app --group nonprofits
 ```
 
-The group holds every database the api reads: the app database (keys, usage counters, and the pointer naming the data database served) and one data database per monthly build, which the import creates as `nonprofits-data-<build id>`. `aws-us-east-1` (Virginia) sits beside the api's Vercel region in US East, and every query is a round trip between them. `turso db locations` lists the codes if that one has moved.
+The group holds every database the api reads: the app database (keys, usage counters, and the pointer naming the data database served) and one data database per monthly build, which the import creates as `nonprofits-data-<build id>`. A Worker runs in the Cloudflare location nearest the caller, so a caller far from `aws-us-east-1` (Virginia) pays that distance on each Turso query. `turso db locations` lists the codes if that one has moved.
 
 Create the databases with the CLI as shown, so they run Turso's libSQL engine: search needs its full-text index (FTS5).
 
@@ -69,7 +69,7 @@ Copy each token as it prints; nothing shows it again.
 ## 5. Set up GitHub Actions in your fork
 
 1. **Runner.** Both workflows run on `blacksmith-4vcpu-ubuntu-2404`, which needs the [Blacksmith](https://www.blacksmith.sh) GitHub app installed on your account. Without it, a job waits for a runner that never comes. Change `runs-on` to `ubuntu-latest` in `.github/workflows/import.yml` and `.github/workflows/ci.yml`. The import job's `timeout-minutes: 350` fits GitHub-hosted runners' 6-hour job limit.
-2. **Commit and push** step 5.1 to your fork's `main`. Scheduled workflows only run from the default branch, and the daily cron dispatches the import on `main`.
+2. **Commit and push** step 5.1 to your fork's `main`. Scheduled workflows only run from the default branch, and the Worker's daily run dispatches the import on `main`.
 3. **Enable Actions.** Workflows don't run in a fork until you enable them in its **Actions** tab. Scheduled workflows in a fork of a public repository start disabled: open **monthly import** in the Actions tab and enable it.
 4. **Issues.** A failed import opens an issue in your fork. Check **Issues** is on under **Settings > General > Features**.
 5. **Repository secrets.** Under **Settings > Secrets and variables > Actions**, add `TURSO_APP_DB_URL` (the app database's `libsql://` URL), `TURSO_APP_DB_TOKEN` (its read-write token), `TURSO_PLATFORM_TOKEN` (step 4's Platform API token), `TURSO_ORG` (your organization's slug) and `TURSO_GROUP` (`nonprofits`). With the GitHub CLI, from the shell of step 3:
@@ -97,19 +97,23 @@ Until a first build is served, every `/v1` and MCP data request answers 503 `dat
 
 A run that succeeds leaves one `nonprofits-data-<build id>` database in `turso db list` and the pointer naming it. A first refresh that fails, or is stopped, leaves nothing served, deletes the database it was making and prints why. [Import](../CONTRIBUTING.md#real-data-locally) in CONTRIBUTING.md covers each step and the checks a build must pass.
 
-## 7. Create the Vercel project
+## 7. Build and deploy the Worker
 
-In the Vercel dashboard, **Add New > Project**, and import your fork. Before **Deploy**:
+Sign in to Cloudflare once, then build and deploy from the repository root:
 
-- **Root Directory**: select **Edit** and choose `packages/api`. It is a project setting, which `vercel.json` can't set. The project's build still reads the workspace packages beside it, so leave the setting that includes files outside the root directory on.
-- **Framework, build and output**: leave them as detected. `packages/api/vercel.json` sets them, with the region and the cron job.
-- **Environment Variables**: leave them for step 8, which scopes them to Production.
+```sh
+pnpm --filter @nonprofits/api exec cf auth login
+pnpm --filter @nonprofits/api build      # cf build: Vite+ bundles src/worker.ts
+pnpm --filter @nonprofits/api deploy     # cf deploy
+```
 
-Then deploy. The build bundles the api, and the deployment answers every request with a 503 `server_misconfigured` naming the variables it still needs: that is the next step. Your production address is on the project's overview, `https://<your-project>.vercel.app`.
+The build writes the Worker to `packages/api/.cloudflare/output` (gitignored). `cf deploy` creates `nonprofits-api` on your account, with the rate-limit bindings, the Cron Trigger and a `workers.dev` address that `cf deploy` prints. A Worker with no secrets answers every request with a 503 `server_misconfigured` naming the variables it still needs: that is the next step. If `cf deploy` stops because a secret it declares isn't set yet, set that secret as step 8 shows, then deploy again.
 
-## 8. Set the environment variables
+The four per-minute limits are Workers Rate Limiting bindings declared in `cloudflare.config.ts`, so no dashboard rule needs creating. Each binding's namespace ID must be unique on your account; if one of `1001` to `1004` is taken, change it in that file.
 
-Under the project's **Settings > Environment Variables**, add each of these with only **Production** ticked. A preview deployment then has none of them and answers 503 `server_misconfigured`, on purpose: with them, every preview of a branch would write your production usage counters and could mint keys.
+## 8. Set the secrets
+
+Set each secret on the Worker. `cf workers secrets update` prompts for the value; `--worker` names the Worker:
 
 | Name | Value |
 | --- | --- |
@@ -119,110 +123,70 @@ Under the project's **Settings > Environment Variables**, add each of these with
 | `IP_HASH_SECRET` | `openssl rand -base64 32` |
 | `BETTER_AUTH_SECRET` | `openssl rand -base64 32` |
 | `ADMIN_TOKEN` | `openssl rand -base64 32` |
-| `CRON_SECRET` | `openssl rand -base64 32` |
-
-Each secret needs at least 32 characters; a shorter one, or one still starting with the `.env.example` placeholder's `replace-with-`, counts as unset. Keep `ADMIN_TOKEN` somewhere safe: the key CLI needs it. Vercel sends `CRON_SECRET` with each cron request, and the cron route refuses any request without it.
-
-Optional, each leaving the default when unset:
-
-- **`GITHUB_DISPATCH_TOKEN`**: with it, the daily cron restarts the import when the served data is more than 35 days old, which covers GitHub disabling the schedule after 60 days without activity in a public repository (see [Freshness guard](../packages/api/src/freshness.ts)). Create a fine-grained personal access token with access to your fork only and the **Actions** repository permission set to read and write. Without it the cron logs `token_unset` and starts nothing. The token expires on the date you choose; after that, the cron's dispatch fails until you set a new one.
-- **`GITHUB_REPO`**: `owner/repo` whose import the cron starts. It defaults to the GitHub repository Vercel deployed from, your fork; set it only when that isn't so.
-- **`STALE_AFTER_DAYS`** and **`REDISPATCH_AFTER_HOURS`**: the freshness guard's 35 days and 72 hours.
-- **`SERVICE_KEYLESS_DAILY_LIMIT`** and **`SERVICE_KEY_DAILY_LIMIT`**: the service-wide daily ceilings, below.
-- **`RATE_LIMIT_SECRET`**: salts the keys the api sends to the Firewall's rate-limit rules.
-
-### Preview deployments (optional)
-
-Skip this and previews keep answering 503 `server_misconfigured` on every route. To get previews that serve real responses without writing to production, give them their own app database and their own Preview-scoped variables. Never reuse a Production value.
-
-1. **App database.** In a new shell, so step 3's production values can't leak in:
-
-   ```sh
-   turso db create nonprofits-app-preview --group nonprofits
-   turso db show nonprofits-app-preview --url
-   turso db tokens create nonprofits-app-preview --expiration never
-   export TURSO_APP_DB_URL=<the-preview-url> TURSO_APP_DB_TOKEN=<the-preview-token>
-   pnpm --filter @nonprofits/db migrate
-   ```
-
-   If it prints `app database is current` instead of `applied <file>` lines, the shell still pointed at a migrated database, most likely production's.
-2. **Pointer.** The migrate leaves the preview's pointer unset. Copy production's into it, `build_id` and `switched_at` exactly as they print:
-
-   ```sh
-   turso db shell nonprofits-app "SELECT database_name, database_url, build_id, switched_at FROM served_database WHERE id = 1"
-   turso db shell nonprofits-app-preview "UPDATE served_database SET database_name = '<name>', database_url = '<url>', build_id = '<build_id>', switched_at = '<switched_at>' WHERE id = 1"
-   ```
-
-3. **Variables.** Add step 8's variables with only **Preview** ticked: `TURSO_APP_DB_URL` and `TURSO_APP_DB_TOKEN` from step 1, a second group read-only token from `turso group tokens create nonprofits --read-only --expiration never` as `TURSO_DATA_DB_TOKEN`, and newly generated values for `IP_HASH_SECRET`, `BETTER_AUTH_SECRET`, `ADMIN_TOKEN` and `CRON_SECRET`. Set `SERVICE_KEYLESS_DAILY_LIMIT` and `SERVICE_KEY_DAILY_LIMIT` low, such as `100`. A preview counts its own daily ceilings but reads from the same Turso plan, and once the plan's monthly reads run out, production answers 503 too. Leave `GITHUB_DISPATCH_TOKEN` unset, so a request to a preview's `/cron/daily` can't start the import. The group token also reads the production app database, which holds the key store, and a preview runs a branch's code with that access.
-4. **Protection bypass.** Keep Deployment Protection on for previews. Under **Settings > Deployment Protection**, create a Protection Bypass for Automation secret, and under **Settings > Environment Variables** keep **Automatically expose System Environment Variables** ticked. Without both, the Firewall's rate-limit check fails on a preview and every metered request answers 503 `auth_unavailable`. Redeploy the preview after changing either.
-5. **Check.** Step 12's keyless request, with the bypass header, answers with `AMERICAN NATIONAL RED CROSS`:
-
-   ```sh
-   curl -H "x-vercel-protection-bypass: <bypass-secret>" https://<preview-url>/v1/orgs/530196605
-   ```
-
-**Every month, by hand.** A minute after the new data database serves, the import deletes last month's, so the preview's pointer names a database that is gone and previews answer 503 `data_unavailable`. After each import, repeat the pointer step with production's new values, then the check. Previews read the new pointer within 30 seconds; the group token already reads every month's database, so nothing needs redeploying. The import leaves the preview alone on purpose: repointing it would give the import workflow write access to a second app database.
-
-Vercel runs crons only on production, so a preview's usage rows are never pruned. To prune them, request the preview's `/cron/daily` with `Authorization: Bearer <preview-CRON_SECRET>` and the bypass header.
-
-## 9. Add the per-minute limits
-
-The api counts its per-minute limits in four Vercel Firewall rules, so a refused request never reaches Turso. Until all four are published, every metered request answers 503 `auth_unavailable`: the api refuses rather than serve a request it can't count.
-
-In the project, open **Firewall**, select **Configure**, then **+ New Rule**, once for each row:
-
-| Rate limit ID | Requests per 60 s | What it limits |
-| --- | --- | --- |
-| `keyless-burst` | 1 | Each keyless client |
-| `key-burst` | 10 | Each default-tier key |
-| `keyed-requests` | 600 | Each client sending any key, before the key is read |
-| `keyless-mcp-requests` | 60 | Each keyless client's HTTP requests to `/mcp` |
-
-For each: give it a name, choose `@vercel/firewall` for the first **If** condition, enter the **Rate limit ID**, set **Rate Limit** to a **Fixed Window** of 60 seconds with the request limit from the table, keep the default **Then** action (429), and select **Save Rule**. Then **Review Changes** and **Publish**. The IDs must match exactly: the api names them in `packages/api/src/firewall-limiter.ts`, and the limits are the ones `packages/api/src/quota.ts` refuses with.
-
-## 10. Deploy
-
-Environment variables reach a deployment only when it is built, so redeploy: in **Deployments**, open the latest production deployment's menu and select **Redeploy**. A later push to `main` deploys on its own.
-
-Then check the daily cron, which prunes old usage rows and runs the freshness guard, by running it now with the Vercel CLI from the repository root:
 
 ```sh
-vercel link
-vercel crons run /cron/daily
+pnpm --filter @nonprofits/api exec cf workers secrets update ADMIN_TOKEN --worker nonprofits-api
 ```
 
-Its log line in the project's **Logs** reads `data_fresh` once step 6 has served a build.
+Each secret needs at least 32 characters; a shorter one, or one still starting with the `.env.example` placeholder's `replace-with-`, counts as unset. Keep `ADMIN_TOKEN` somewhere safe: the key CLI needs it.
 
-## 11. Issue an API key
+Optional, each leaving the default when unset, and set the same way:
+
+- **`GITHUB_DISPATCH_TOKEN`**: with it, the daily run restarts the import when the served data is more than 35 days old, which covers GitHub disabling the schedule after 60 days without activity in a public repository (see [Freshness guard](../packages/api/src/freshness.ts)). Create a fine-grained personal access token with access to your fork only and the **Actions** repository permission set to read and write. Without it the run logs `token_unset` and starts nothing. The token expires on the date you choose; after that, the dispatch fails until you set a new one.
+- **`GITHUB_REPO`**: `owner/repo` whose import the daily run starts. It defaults to `better-giving/nonprofits`; set it to your fork.
+- **`STALE_AFTER_DAYS`** and **`REDISPATCH_AFTER_HOURS`**: the freshness guard's 35 days and 72 hours.
+- **`SERVICE_KEYLESS_DAILY_LIMIT`** and **`SERVICE_KEY_DAILY_LIMIT`**: the service-wide daily ceilings, below.
+
+## 9. Deploy from GitHub with Workers Builds
+
+To build and deploy on each push instead of from your machine, connect your fork under **Workers & Pages** in the Cloudflare dashboard (**Workers Builds**), choose the existing `nonprofits-api` Worker, and set, from the repository root:
+
+| Setting | Value |
+| --- | --- |
+| Deploy command, for `main` | `pnpm --filter @nonprofits/api exec cf deploy` |
+| Deploy command, for other branches | `pnpm --filter @nonprofits/api exec cf previews deploy` |
+
+`cf` is a devDependency of `packages/api`, so the build's install provides it. A push to `main` deploys production, and a branch or pull request deploys a preview named for the branch; `cf previews deploy` prints its URLs. Check the dashboard's build settings against [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) if a field is named differently.
+
+A preview runs a branch's code on the same account. Check which secrets and bindings it sees with `cf workers secrets` before you rely on one; a preview that has none of the secrets answers 503 `server_misconfigured`, on purpose, and one that has production's can write your production usage counters and mint keys.
+
+## 10. Issue an API key
 
 The CLI calls the api's admin endpoints with `ADMIN_TOKEN`, over `https://` only:
 
 ```sh
-export NONPROFITS_URL=https://<your-project>.vercel.app
+export NONPROFITS_URL=https://<your-worker>.<your-subdomain>.workers.dev
 export ADMIN_TOKEN=<the ADMIN_TOKEN from step 8>
 pnpm --filter @nonprofits/cli keys create --email <owner-email> --name <key-name>
 ```
 
 The key is printed once. A shell variable wins over the local value in `packages/api/.env.local`, so the CLI talks to the deployed api while both are set. [API, locally](../CONTRIBUTING.md#api-keys-locally) in the README lists the other `keys` commands (`list`, `revoke`, `set-limit`) and the limits a key gets.
 
-## 12. Check it answers
+## 11. Check it answers
 
 The American Red Cross, EIN 530196605:
 
 ```sh
-curl -H "Authorization: Bearer <your-key>" https://<your-project>.vercel.app/v1/orgs/530196605
-curl https://<your-project>.vercel.app/v1/orgs/530196605    # keyless
+curl -H "Authorization: Bearer <your-key>" https://<your-worker>.<your-subdomain>.workers.dev/v1/orgs/530196605
+curl https://<your-worker>.<your-subdomain>.workers.dev/v1/orgs/530196605    # keyless
 ```
 
-Both answer with `AMERICAN NATIONAL RED CROSS`. The keyless tier allows 1 request a minute and 25 a UTC day per client, so a second keyless request inside a minute is a 429. The per-minute cap is the Firewall rule `keyless-burst` from step 9; the daily cap is counted in the app. A 503 names what is missing in its `code`:
+Both answer with `AMERICAN NATIONAL RED CROSS`. The keyless tier allows 1 request a minute and 25 a UTC day per client, so a second keyless request inside a minute is a 429. The per-minute cap is the `KEYLESS_BURST` binding; the daily cap is counted in the app. A 503 names what is missing in its `code`:
 
 | `code` | Means | Fix |
 | --- | --- | --- |
-| `server_misconfigured` | An environment variable is unset, too short or a placeholder; the body names each | Step 8, then redeploy |
-| `auth_unavailable` | A Firewall rule isn't published, or the request couldn't be counted | Step 9 |
+| `server_misconfigured` | A secret is unset, too short or a placeholder; the body names each | Step 8 |
+| `auth_unavailable` | A rate-limit binding is missing or failed, or the request couldn't be counted | Step 7: `cf deploy` sets the four bindings from `cloudflare.config.ts` |
 | `data_unavailable` | No build is served yet | Step 6 |
 
-To connect an MCP client, see [MCP](../README.md#mcp) in the README, with `https://nonprofits.better.giving` replaced by `https://<your-project>.vercel.app`.
+To check the Cron Trigger, read the Worker's logs (`cf observability tail --worker nonprofits-api`) after 03:17 UTC: the daily run logs `data_fresh` once step 6 has served a build.
+
+To connect an MCP client, see [MCP](../README.md#mcp) in the README, with `https://nonprofits.better.giving` replaced by your Worker's address.
+
+## How the limits count
+
+- **Per-minute limits.** Cloudflare's rate-limit bindings are approximate: each Cloudflare location counts on its own and counts reach other locations eventually. A client whose requests land in several locations can exceed a per-minute limit, and a request can pass slightly past it inside one. The daily quotas are exact: they are counted in the app database.
+- **Search cache.** Repeated searches are answered from the Workers Cache API, which keeps its entries in the data centre that stored them. Cloudflare documents the Cache API as functional for Workers on custom domains, so on a `workers.dev` address a search may be ranked afresh each time: give the Worker a custom domain or route to cache. A cache that fails to answer is a miss, logged as `search_cache_unavailable`, and the search is still served.
 
 ## The free Turso plan
 
@@ -237,6 +201,6 @@ Raising a ceiling, or moving to Turso's Developer plan ($4.99 a month, with more
 ## Keeping it running
 
 - The import runs at 06:17 UTC on the 3rd of each month, with catch-ups on the 4th to the 7th that skip once the month's build is live. [Monthly import](../CONTRIBUTING.md#monthly-import) in CONTRIBUTING.md covers its two switches (force, and a dry run) and the issue a missed or failed month leaves.
-- The cron runs at 03:17 UTC each day: it deletes usage rows more than 7 days old, then runs the [freshness guard](../packages/api/src/freshness.ts).
-- To change a secret, edit it under **Settings > Environment Variables**, then redeploy. A new `TURSO_APP_DB_TOKEN` goes in the GitHub secret too.
+- The Worker's Cron Trigger runs at 03:17 UTC each day: it deletes usage rows more than 7 days old, then runs the [freshness guard](../packages/api/src/freshness.ts). The Worker serves no cron route; the trigger is the only way in.
+- To change a secret, run `cf workers secrets update <NAME> --worker nonprofits-api`. A new `TURSO_APP_DB_TOKEN` goes in the GitHub secret too.
 - When you sync your fork with upstream, keep your workflows' `runs-on` through any conflict there.

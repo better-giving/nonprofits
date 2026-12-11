@@ -1,4 +1,5 @@
-import { type Client, LibsqlError } from "@libsql/client";
+// the web build: a Worker bundles no native binding. Its LibsqlError is the node build's, from @libsql/core
+import { type Client, LibsqlError } from "@libsql/client/web";
 import type { OrgSearchRecord, SourceFile } from "@nonprofits/core";
 import { FILING_SIZE_INDEX, matchExpression, searchSql } from "@nonprofits/db";
 import { logFailure } from "./log.ts";

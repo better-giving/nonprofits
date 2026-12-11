@@ -15,7 +15,7 @@ pnpm install --frozen-lockfile
 
 - `packages/core`: lookup and search, shared by REST and MCP
 - `packages/db`: app database migrations, the data database schema and search index
-- `packages/api`: the Hono app on Vercel: REST, MCP, admin endpoints, daily cron
+- `packages/api`: the Hono app on a Cloudflare Worker: REST, MCP, admin endpoints, and the daily maintenance its Cron Trigger runs
 - `packages/import`: the Node job that builds each month's IRS data and publishes it to Turso
 - `packages/cli`: API key admin
 
@@ -36,7 +36,15 @@ pnpm --filter @nonprofits/api dev                    # http://localhost:8787 (PO
 curl http://localhost:8787/v1/orgs/530196605
 ```
 
-With nothing configured it serves the eight orgs in `packages/db/fixtures/seed.sql` from temporary databases, deleted on exit.
+With nothing configured it serves the eight orgs in `packages/db/fixtures/seed.sql` from temporary databases, deleted on exit. The dev server is a Node process with in-memory limiters and cache; no proxy sets `cf-connecting-ip` on its requests, so every keyless caller counts as one client. Send the header to act as another.
+
+## Build the Worker
+
+```sh
+pnpm --filter @nonprofits/api build     # cf build: Vite+ and @cloudflare/vite-plugin
+```
+
+The deployed api is the Worker `src/worker.ts` exports, configured in `packages/api/cloudflare.config.ts` (name, Cron Trigger, rate-limit bindings, secrets) and built by `cf` over `packages/api/vite.config.ts`. The output is in `packages/api/.cloudflare/output`, gitignored. Wrangler isn't used: no `wrangler.*` file, no `wrangler` dependency. `cf` is a devDependency so Workers Builds can run `cf deploy`.
 
 To try MCP against it:
 
@@ -76,7 +84,7 @@ With `TURSO_APP_DB_URL` unset, `refresh` publishes to local files under `.turso/
 
 ## Deploy your own
 
-From a fork, on your own Vercel (Pro) and Turso accounts: [docs/deploy.md](docs/deploy.md).
+From a fork, on your own Cloudflare and Turso accounts: [docs/deploy.md](docs/deploy.md).
 
 ## License
 

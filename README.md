@@ -70,7 +70,7 @@ Without the `--header`, it runs keyless on your own machine's limits. A hosted c
 | No key | 1 | 25 |
 | With a key | 10 | 50 |
 
-Send a key as `Authorization: Bearer <key>`. Lookups, searches and MCP tool calls count alike. Requests refused for bad input, or while the service is unavailable, aren't counted.
+Send a key as `Authorization: Bearer <key>`. Lookups, searches and MCP tool calls count alike. Requests refused for bad input, or while the service is unavailable, aren't counted. The per-minute limits are approximate: the service runs on Cloudflare's network, where each location counts on its own. The daily limits are exact.
 
 To get a key, or higher limits, contact Better Giving.
 
@@ -96,7 +96,7 @@ This is IRS data as published, not tax advice. Before relying on deductibility, 
 
 ## Contributing
 
-How it's built, tested, run and deployed: [CONTRIBUTING.md](CONTRIBUTING.md).
+How it's built, tested, run and deployed (a Cloudflare Worker built with Vite+ and the `cf` CLI): [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

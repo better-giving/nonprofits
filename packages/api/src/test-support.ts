@@ -8,9 +8,9 @@ import {
   type LocalDb,
 } from "@nonprofits/db/fixture";
 import { dataDbClient } from "@nonprofits/db/node";
-import { type ApiVars, createApp } from "./app.ts";
+import { type ApiVars, type AppDeps, createApp } from "./app.ts";
 import { API_KEY_LETTERS, API_KEY_PREFIX } from "./authorize.ts";
-import type { Limiters } from "./firewall-limiter.ts";
+import { runDaily } from "./cron.ts";
 import { memoryRateLimiter } from "./limiter.ts";
 import {
   BURST_PERIOD_SECONDS,
@@ -20,6 +20,7 @@ import {
   KEYLESS_MCP_REQUESTS_PER_MINUTE,
 } from "./quota.ts";
 import { memorySearchCache, type SearchCache } from "./search-cache.ts";
+import type { Limiters } from "./workers-limiter.ts";
 
 const FIXTURE_BUILD = "20260910T030000Z";
 
@@ -28,14 +29,10 @@ export const TEST_VARS: ApiVars = {
   SERVICE_KEYLESS_DAILY_LIMIT: "200000",
   ADMIN_TOKEN: "test-only-admin-token-0123456789abcdef",
   BETTER_AUTH_SECRET: "test-only-better-auth-secret-0123456789abcdef",
-  CRON_SECRET: "test-only-cron-secret-0123456789abcdef",
 };
 
 /** The header every admin call in a test sends. */
 export const ADMIN_AUTHORIZATION = `Bearer ${TEST_VARS.ADMIN_TOKEN}`;
-
-/** The header Vercel's cron sends with `TEST_VARS.CRON_SECRET`. */
-export const CRON_AUTHORIZATION = `Bearer ${TEST_VARS.CRON_SECRET}`;
 
 /** A clock the test moves; it starts mid-day, clear of a UTC midnight. */
 export function testClock(start = "2026-10-05T12:00:00Z") {
@@ -55,6 +52,8 @@ export type TestClock = ReturnType<typeof testClock>;
 
 export interface TestApi {
   app: ReturnType<typeof createApp>;
+  /** The daily maintenance the Worker's Cron Trigger runs, over the same deps. */
+  daily(): Promise<void>;
   appDb: LocalDb;
   dataDb: LocalDb;
   clock: TestClock;
@@ -73,7 +72,7 @@ export interface TestApiOptions {
   dataDbAs?: (db: Client) => Client;
   /** In place of the in-memory cache on the test's clock. */
   searchCache?: SearchCache;
-  /** Limiters in place of the in-memory ones, e.g. the Firewall's over a stubbed check. */
+  /** Limiters in place of the in-memory ones, e.g. the Workers bindings' over a stub. */
   limiters?: Partial<Limiters>;
   /** The app's outbound fetch; by default every call rejects, so no test reaches the network. */
   fetch?: typeof fetch;
@@ -103,7 +102,7 @@ export async function testApi(options: TestApiOptions = {}): Promise<TestApi> {
       periodSeconds: BURST_PERIOD_SECONDS,
       now: clock.now,
     });
-  const app = createApp({
+  const deps: AppDeps = {
     appDb: options.appDbAs?.(appDb.client) ?? appDb.client,
     openDataDb: (url) => {
       const client = dataDbClient(url, {});
@@ -123,9 +122,10 @@ export async function testApi(options: TestApiOptions = {}): Promise<TestApi> {
         throw new Error(`unexpected fetch in a test: ${String(input)}`);
       }),
     vars: { ...TEST_VARS, ...options.vars },
-  });
+  };
   return {
-    app,
+    app: createApp(deps),
+    daily: () => runDaily(deps),
     appDb,
     dataDb,
     clock,
@@ -140,10 +140,10 @@ export async function testApi(options: TestApiOptions = {}): Promise<TestApi> {
 let nextClient = 0;
 
 /** Headers for a keyless request from a client no other request in the run comes from. */
-export function freshClient(): { "x-real-ip": string } {
+export function freshClient(): { "cf-connecting-ip": string } {
   nextClient += 1;
   return {
-    "x-real-ip": `10.${(nextClient >> 16) & 255}.${(nextClient >> 8) & 255}.${nextClient & 255}`,
+    "cf-connecting-ip": `10.${(nextClient >> 16) & 255}.${(nextClient >> 8) & 255}.${nextClient & 255}`,
   };
 }
 
