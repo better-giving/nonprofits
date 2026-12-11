@@ -83,7 +83,10 @@ const NEEDED = Object.entries(PRODUCTION_ENV)
 function nodeWorker({
   onBuild = () => {},
   appDbAs = (db: Client) => db,
-}: { onBuild?: () => void; appDbAs?: (db: Client) => Client } = {}) {
+}: {
+  onBuild?: () => void;
+  appDbAs?: (db: Client) => Client;
+} = {}) {
   const now = () => new Date();
   const perMinute = (limit: number) =>
     memoryRateLimiter({ limit, periodSeconds: BURST_PERIOD_SECONDS, now });
