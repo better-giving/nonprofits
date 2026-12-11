@@ -18,9 +18,9 @@ const perMinute = (namespace: string, limit: number) =>
   });
 
 /**
- * The vars `PRODUCTION_ENV` needs set are secrets the config only declares:
- * their values are set on the Worker (`cf workers secrets update`), never here.
- * The optional vars are set the same way when wanted, and need no declaration.
+ * Every `PRODUCTION_ENV` var that isn't optional is declared here as a secret;
+ * its value is set on the Worker (`cf workers secrets update`), never here.
+ * An optional var is set the same way when wanted, with no declaration.
  */
 const secrets = Object.fromEntries(
   Object.entries(PRODUCTION_ENV)

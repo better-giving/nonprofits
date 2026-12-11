@@ -96,7 +96,7 @@ This is IRS data as published, not tax advice. Before relying on deductibility, 
 
 ## Contributing
 
-How it's built, tested, run and deployed (a Cloudflare Worker built with Vite+ and the `cf` CLI): [CONTRIBUTING.md](CONTRIBUTING.md).
+How it's built, tested, run and deployed: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

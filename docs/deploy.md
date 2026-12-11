@@ -6,7 +6,7 @@ Commands run from the repository root. Replace every `<placeholder>`. Steps 2 to
 
 ## Before you start
 
-- **Cloudflare account.** The api is one Worker, `nonprofits-api`, built with Vite+ and deployed with the [`cf` CLI](https://developers.cloudflare.com/cf/) from `packages/api/cloudflare.config.ts`; there is no Wrangler file. The same file sets its daily Cron Trigger and its four rate-limit bindings. Check the [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) for your plan first: the Free plan caps CPU time at 10 ms a request, and the Paid plan allows far more.
+- **Cloudflare account.** The api is one Worker, `nonprofits-api`, built with Vite+ and deployed with the [`cf` CLI](https://developers.cloudflare.com/cf/) from `packages/api/cloudflare.config.ts`. The same file sets its daily Cron Trigger and its four rate-limit bindings. Check the [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) for your plan first: the Free plan caps CPU time at 10 ms a request, and the Paid plan allows far more.
 - **Turso account on the free plan.** It holds the data with little room to spare: [The free Turso plan](#the-free-turso-plan) below says what it allows and what happens at its limits.
 - **GitHub account** with a fork of this repository.
 - **Node 24** (`.nvmrc`), **pnpm** (the version in `package.json`'s `packageManager`; `corepack enable` provides it), `git`, `openssl`, and the [Turso CLI](https://docs.turso.tech/cli/installation). The [GitHub CLI](https://cli.github.com) is optional (step 5 shows its commands beside the dashboard's). The `cf` CLI comes with `pnpm install`, as a devDependency of `packages/api`.
@@ -109,7 +109,7 @@ pnpm --filter @nonprofits/api deploy     # cf deploy
 
 The build writes the Worker to `packages/api/.cloudflare/output` (gitignored). `cf deploy` creates `nonprofits-api` on your account, with the rate-limit bindings, the Cron Trigger and a `workers.dev` address that `cf deploy` prints. Until step 8 sets the secrets, the Worker answers every request with a 503 `server_misconfigured` naming the variables it still needs. If `cf deploy` refuses because a secret declared in `cloudflare.config.ts` isn't set, upload the secrets with this first version instead: write step 8's six `NAME=value` lines to `packages/api/.env.secrets` (gitignored), run `pnpm --filter @nonprofits/api exec cf deploy --secrets-file .env.secrets`, then delete the file.
 
-The four per-minute limits are Workers Rate Limiting bindings declared in `cloudflare.config.ts`, so no dashboard rule needs creating. Each binding's namespace ID must be unique on your account; if one of `1001` to `1004` is taken, change it in that file.
+The four per-minute limits are Workers Rate Limiting bindings declared in `cloudflare.config.ts`. Each binding's namespace ID must be unique on your account; if one of `1001` to `1004` is taken, change it in that file.
 
 ## 8. Set the secrets
 
@@ -146,7 +146,7 @@ To build and deploy on each push instead of from your machine, connect your fork
 | Deploy command, for `main` | `pnpm --filter @nonprofits/api exec cf deploy` |
 | Deploy command, for other branches | `pnpm --filter @nonprofits/api exec cf previews deploy` |
 
-`cf` is a devDependency of `packages/api`, so the build's install provides it. A push to `main` deploys production, and a branch or pull request deploys a preview named for the branch; `cf previews deploy` prints its URLs. Check the dashboard's build settings against [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) if a field is named differently.
+A push to `main` deploys production, and a branch or pull request deploys a preview named for the branch; `cf previews deploy` prints its URLs. Check the dashboard's build settings against [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) if a field is named differently.
 
 A preview runs a branch's code on the same account, and it does not inherit production's secrets: step 8 set them on production only, so a preview answers every request with 503 `server_misconfigured`, on purpose. `cf workers secrets list --worker nonprofits-api` lists production's secrets, not a preview's. A preview's secrets come from the Worker's **Previews Base** configuration: in the dashboard, open the Worker's **Settings**, and under **Variables and secrets** select **Previews Base**. A new preview takes the Base secrets when it is created; changing them later leaves existing previews as they are.
 
@@ -211,6 +211,6 @@ Raising a ceiling, or moving to Turso's Developer plan ($4.99 a month, with more
 ## Keeping it running
 
 - The import runs at 06:17 UTC on the 3rd of each month, with catch-ups on the 4th to the 7th that skip once the month's build is live. [Monthly import](../CONTRIBUTING.md#monthly-import) in CONTRIBUTING.md covers its two switches (force, and a dry run) and the issue a missed or failed month leaves.
-- The Worker's Cron Trigger runs at 03:17 UTC each day: it deletes usage rows more than 7 days old, then runs the [freshness guard](../packages/api/src/freshness.ts). The Worker serves no cron route; the trigger is the only way in.
+- The Worker's Cron Trigger runs at 03:17 UTC each day: it deletes usage rows more than 7 days old, then runs the [freshness guard](../packages/api/src/freshness.ts). Only the trigger starts it.
 - To change a secret, run `cf workers secrets update <NAME> --worker nonprofits-api`. A new `TURSO_APP_DB_TOKEN` goes in the GitHub secret too.
 - When you sync your fork with upstream, keep your workflows' `runs-on` through any conflict there.

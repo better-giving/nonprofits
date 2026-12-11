@@ -44,7 +44,7 @@ With nothing configured it serves the eight orgs in `packages/db/fixtures/seed.s
 pnpm --filter @nonprofits/api build     # cf build: Vite+ and @cloudflare/vite-plugin
 ```
 
-The deployed api is the Worker `src/worker.ts` exports, configured in `packages/api/cloudflare.config.ts` (name, Cron Trigger, rate-limit bindings, secrets) and built by `cf` over `packages/api/vite.config.ts`. The output is in `packages/api/.cloudflare/output`, gitignored. Wrangler isn't used: no `wrangler.*` file, no `wrangler` dependency. `cf` is a devDependency so Workers Builds can run `cf deploy`.
+The deployed api is the Worker `src/worker.ts` exports, configured in `packages/api/cloudflare.config.ts` (name, Cron Trigger, rate-limit bindings, secrets) and built by `cf` over `packages/api/vite.config.ts`. The output is in `packages/api/.cloudflare/output`, gitignored. `cf` is a devDependency so Workers Builds can run `cf deploy`.
 
 To try MCP against it:
 
