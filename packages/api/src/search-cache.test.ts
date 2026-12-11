@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Client, InStatement } from "@libsql/client";
 import type { OrgSearchResponse } from "@nonprofits/core";
 import { switchServedDatabase } from "@nonprofits/db";
@@ -5,7 +6,11 @@ import { dataDbFixture, type LocalDb } from "@nonprofits/db/fixture";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { POINTER_TTL_MS } from "./data-db.ts";
 import { SEARCH_RECORD_VERSION } from "./org-searcher.ts";
-import { memorySearchCache, vercelSearchCache } from "./search-cache.ts";
+import {
+  memorySearchCache,
+  type WorkersCache,
+  workersSearchCache,
+} from "./search-cache.ts";
 import {
   freshClient,
   insertKey,
@@ -222,15 +227,83 @@ describe("a search cache that fails", () => {
   });
 });
 
-describe("the Vercel Runtime Cache", () => {
-  test("keeps apart two keys its default 32-bit key hash maps to one entry", async () => {
-    // off Vercel, `getCache` falls back to an in-memory cache, and says so
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const cache = vercelSearchCache();
+/** A `Cache` holding what `put` is given by URL, as the Cache API does, and recording each put. */
+function stubWorkersCache() {
+  const entries = new Map<string, Response>();
+  const puts: Request[] = [];
+  const cache: WorkersCache = {
+    async match(request) {
+      return entries.get(request.url)?.clone();
+    },
+    async put(request, response) {
+      puts.push(request);
+      entries.set(request.url, response);
+    },
+  };
+  return { cache, entries, puts };
+}
 
-    await cache.set("zyzf qeij", ["first"], { ttl: 60 });
+describe("the Workers Cache API search cache", () => {
+  test("returns what was set, and null for a key never set", async () => {
+    const { cache } = stubWorkersCache();
+    const searchCache = workersSearchCache(cache);
 
-    expect(await cache.get("zyzf qeij")).toStrictEqual(["first"]);
-    expect(await cache.get("jiwf bvdj")).toBeNull();
+    await searchCache.set("a key", [{ ein: "530196605" }], { ttl: 60 });
+
+    expect(await searchCache.get("a key")).toStrictEqual([
+      { ein: "530196605" },
+    ]);
+    expect(await searchCache.get("another key")).toBeNull();
+  });
+
+  test("stores a public JSON response for the TTL under a synthetic HTTPS URL made from the key's SHA-256", async () => {
+    const { cache, entries, puts } = stubWorkersCache();
+
+    await workersSearchCache(cache).set("zyzf qeij", ["first"], { ttl: 3600 });
+
+    const digest = createHash("sha256").update("zyzf qeij").digest("hex");
+    expect(puts.map((request) => request.url)).toStrictEqual([
+      `https://org-search.cache.invalid/${digest}`,
+    ]);
+    const stored = entries.get(puts[0]?.url ?? "");
+    expect(stored?.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(stored?.headers.get("content-type")).toBe("application/json");
+  });
+
+  test("keeps apart keys that differ only in case or length", async () => {
+    const { cache } = stubWorkersCache();
+    const searchCache = workersSearchCache(cache);
+
+    await searchCache.set("Red Cross", ["upper"], { ttl: 60 });
+    await searchCache.set("red cross", ["lower"], { ttl: 60 });
+    await searchCache.set("x".repeat(5000), ["long"], { ttl: 60 });
+
+    expect(await searchCache.get("Red Cross")).toStrictEqual(["upper"]);
+    expect(await searchCache.get("red cross")).toStrictEqual(["lower"]);
+    expect(await searchCache.get("x".repeat(5000))).toStrictEqual(["long"]);
+  });
+
+  test("where the runtime has no Cache API, get and set reject, which a search reads as a miss", async () => {
+    // under Node `caches` is absent, so no default cache is found
+    const absent = workersSearchCache();
+
+    await expect(absent.get("k")).rejects.toThrow("Cache API is unavailable");
+    await expect(absent.set("k", 1, { ttl: 1 })).rejects.toThrow(
+      "Cache API is unavailable",
+    );
+  });
+
+  test("a search over a runtime with no Cache API is ranked and answered, the miss logged", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await start({ searchCache: workersSearchCache() });
+    const { key } = await insertKey(api);
+
+    const response = await searchAs(`Bearer ${key}`);
+
+    expect(response.status).toBe(200);
+    expect(searchesRun).toBe(1);
+    expect(
+      logged.mock.calls.map(([line]) => JSON.parse(String(line)).event),
+    ).toStrictEqual(["search_cache_unavailable", "search_cache_unavailable"]);
   });
 });

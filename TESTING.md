@@ -8,16 +8,17 @@ One Vitest project in `vitest.config.ts`: every `packages/*/{src,test}/**/*.test
 
 API tests:
 
-- `testApi()` (`packages/api/src/test-support.ts`) builds the app over those fixtures, the pointer serving the data fixture, with in-memory limiters and search cache on a `testClock()` the test moves. A test sends its requests with `api.app.request`: no server, no port. Options swap in a failing database (`failingDb`), the Firewall limiters over a stubbed check (`limiters`), a fake `fetch` for GitHub's API (the default rejects every call, so no test reaches the network), or a pointer that serves nothing (`serve: false`).
-- `firewall-limiter.test.ts` covers the four Vercel Firewall limiters with the Firewall's verdict stubbed. Off Vercel the SDK-backed limiter throws instead of calling anything, so the suite never reaches Vercel.
-- `deploy.test.ts` reads `packages/api/vercel.json` (region, cron path and schedule), runs `build.ts` and boots the bundle in plain Node against an app database fixture, and checks `.env.example` names exactly the variables `PRODUCTION_ENV` (`src/production.ts`) reads.
+- `testApi()` (`packages/api/src/test-support.ts`) builds the app over those fixtures, the pointer serving the data fixture, with in-memory limiters and search cache on a `testClock()` the test moves. A test sends its requests with `api.app.request`: no server, no port. Options swap in a failing database (`failingDb`), the Workers rate-limit bindings over stubs (`limiters`), a fake `fetch` for GitHub's API (the default rejects every call, so no test reaches the network), or a pointer that serves nothing (`serve: false`). `api.daily()` runs the daily maintenance the Cron Trigger runs, over the same deps.
+- `workers-limiter.test.ts` covers the four Workers Rate Limiting bindings with each binding's answer stubbed: a refusal is a 429, and a binding that is missing, throws or answers oddly never passes a request.
+- `search-cache.test.ts` covers the Workers Cache API cache over a stub `Cache`, and a search over a runtime that has none.
+- `deploy.test.ts` runs `cf build` and reads the config it wrote beside the bundle, checks the bundle has no native binding or Vercel package, and imports the built Worker to answer a request and a scheduled run. It also drives the Worker's `fetch` and `scheduled` over an app database fixture, and checks `.env.example` names exactly the variables `PRODUCTION_ENV` (`src/production.ts`) reads.
 
 `packages/cli/test/cli.test.ts` serves `testApi()` over `@hono/node-server` on a free port and runs the CLI's `run()` against it.
 
 ## Clocks
 
 - Key and IP usage is counted per UTC day. `testClock()` starts at 2026-10-05T12:00:00Z, clear of a UTC midnight; `set` and `advance` move it, and the limiters, quotas and search cache all read it.
-- `freshClient()` gives a keyless request an `x-real-ip` no other request in the run uses, so one test's keyless quota never spends another's.
+- `freshClient()` gives a keyless request a `cf-connecting-ip` no other request in the run uses, so one test's keyless quota never spends another's.
 
 ## Import CLI tiers
 
@@ -35,4 +36,4 @@ No test spawns the CLI: the signal handlers and `process.exit` in its entry are 
 
 - A refresh's build id is its start time to the second, so a test that runs two builds fakes `Date`.
 - The loader tests (bmf, lists, efile) and `build.test.ts` load into a local libSQL file: `loadTarget`, `resetDataDb` and `query` in `test-support.ts`. `query` runs one statement; libSQL's `execute` silently drops any after the first.
-- The bundle test in `deploy.test.ts` runs esbuild and a child Node, so it has its own 30 s timeout.
+- The build in `deploy.test.ts` runs `cf build` in a child process, so its `beforeAll` has its own 120 s timeout. It writes `packages/api/.cloudflare/output`, which is gitignored.

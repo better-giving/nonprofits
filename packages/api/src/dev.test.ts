@@ -80,7 +80,7 @@ test("`pnpm dev` serves the data database the pointer in TURSO_APP_DB_URL names"
 
   const { port, started } = await startDev([], { TURSO_APP_DB_URL: app.url });
   const response = await fetch(`http://localhost:${port}/v1/orgs/530196605`, {
-    headers: { "x-real-ip": "198.51.100.7" },
+    headers: { "cf-connecting-ip": "198.51.100.7" },
   });
 
   expect(started).toContain(

@@ -1,35 +1,13 @@
 import { type Client, createClient } from "@libsql/client";
+import {
+  type AppDbEnv,
+  type DataDbEnv,
+  isLocalUrl,
+  remoteConfig,
+} from "./endpoint.ts";
 
-/**
- * Where the app database is: a `libsql://` Turso URL with a read-write token
- * scoped to that one database, or a local `file:` or loopback `http:` URL,
- * which takes none.
- */
-export interface AppDbEnv {
-  TURSO_APP_DB_URL?: string | undefined;
-  TURSO_APP_DB_TOKEN?: string | undefined;
-}
-
-/**
- * The token every data database is read with: read-only and scoped to the
- * group, so a database the import creates next month needs no new secret.
- */
-export interface DataDbEnv {
-  TURSO_DATA_DB_TOKEN?: string | undefined;
-}
-
-export function isLocalUrl(url: string): boolean {
-  return url.startsWith("file:") || url === ":memory:";
-}
-
-/** `turso dev`'s server, which takes no token. */
-function isLoopbackHttp(url: string): boolean {
-  const { protocol, hostname } = new URL(url);
-  return (
-    protocol === "http:" &&
-    ["127.0.0.1", "localhost", "[::1]"].includes(hostname)
-  );
-}
+export type { AppDbEnv, DataDbEnv } from "./endpoint.ts";
+export { isLocalUrl } from "./endpoint.ts";
 
 /**
  * How long a local client waits on another connection's lock before failing
@@ -57,10 +35,7 @@ function connect(
   tokenVar: string,
 ): Client {
   if (isLocalUrl(url)) return localClient(url);
-  if (authToken) return createClient({ url, authToken });
-  if (isLoopbackHttp(url)) return createClient({ url });
-  // the server would answer 401 on the first query instead
-  throw new Error(`${tokenVar} is not set`);
+  return createClient(remoteConfig(url, authToken, tokenVar));
 }
 
 /** A client on the app database `env` names: auth, usage, and the served-database pointer. */

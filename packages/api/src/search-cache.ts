@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
 import type { OrgSearchRecord } from "@nonprofits/core";
-import { getCache } from "@vercel/functions";
 import type { ServedData } from "./data-db.ts";
 import { logFailure } from "./log.ts";
 import { SEARCH_RECORD_VERSION, searchNames } from "./org-searcher.ts";
@@ -8,7 +6,7 @@ import { SEARCH_RECORD_VERSION, searchNames } from "./org-searcher.ts";
 /** A build's names never change, so its results only age out; a new build is a new key. */
 const TTL_SECONDS = 60 * 60;
 
-/** Where repeated searches are answered from. Shaped as Vercel's `RuntimeCache` is, so it passes as one. */
+/** Where repeated searches are answered from. */
 export interface SearchCache {
   /** The value set under `key`, or null once it has expired or was never set. */
   get(key: string): Promise<unknown>;
@@ -71,14 +69,62 @@ export function memorySearchCache(now: () => Date): SearchCache {
   };
 }
 
+/** The part of a Workers `Cache` that `workersSearchCache` uses. */
+export interface WorkersCache {
+  match(request: Request): Promise<Response | undefined>;
+  put(request: Request, response: Response): Promise<void>;
+}
+
+/** `caches.default` where the runtime has the Cache API, else undefined. */
+function defaultWorkersCache(): WorkersCache | undefined {
+  return (globalThis as { caches?: { default?: WorkersCache } }).caches
+    ?.default;
+}
+
+/** The Cache API keys on a request URL; nothing is ever fetched from this one. */
+const SYNTHETIC_ORIGIN = "https://org-search.cache.invalid/";
+
+/** SHA-256 of `key`, in hex: any length of key fits in a URL path, and distinct searches don't collide. */
+async function keyUrl(key: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(key),
+  );
+  const hex = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `${SYNTHETIC_ORIGIN}${hex}`;
+}
+
 /**
- * Vercel's Runtime Cache: on Pro, one per project, region and environment,
- * shared by every function instance there. Its default key hash is 32 bits, which distinct
- * searches would collide on, so keys are hashed with SHA-256.
+ * The Workers Cache API (`caches.default`): each entry is a JSON response held
+ * for its TTL under a synthetic HTTPS URL made from the key's SHA-256, shared
+ * by every Worker instance in the data centre that served the search. Where the
+ * runtime has no Cache API, or a call fails, `get` and `set` reject: the caller
+ * reads that as a miss and logs it.
  */
-export function vercelSearchCache(): SearchCache {
-  return getCache({
-    namespace: "org-search",
-    keyHashFunction: (key) => createHash("sha256").update(key).digest("hex"),
-  });
+export function workersSearchCache(
+  cache: WorkersCache | undefined = defaultWorkersCache(),
+): SearchCache {
+  const cacheApi = () => {
+    if (cache === undefined) throw new Error("the Cache API is unavailable");
+    return cache;
+  };
+  return {
+    async get(key) {
+      const hit = await cacheApi().match(new Request(await keyUrl(key)));
+      return hit === undefined ? null : hit.json();
+    },
+    async set(key, value, { ttl }) {
+      await cacheApi().put(
+        new Request(await keyUrl(key)),
+        new Response(JSON.stringify(value), {
+          headers: {
+            "content-type": "application/json",
+            "cache-control": `public, max-age=${ttl}`,
+          },
+        }),
+      );
+    },
+  };
 }

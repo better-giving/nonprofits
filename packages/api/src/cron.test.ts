@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-  CRON_AUTHORIZATION,
   failingDb,
   seedUsage,
   type TestApi,
@@ -110,20 +109,24 @@ async function usageDays(): Promise<string[]> {
   return rows.map((row) => String(row.day));
 }
 
-function runCron(authorization: string | null = CRON_AUTHORIZATION) {
-  return api.app.request("/cron/daily", {
-    headers: authorization === null ? {} : { authorization },
-  });
-}
+test("the app serves no cron route: the Cron Trigger is the only way in", async () => {
+  const github = gitHub();
+  await start({ fetch: github.fetch });
+  await servedSince("-36 days");
+
+  const response = await api.app.request("/cron/daily");
+
+  expect(response.status).toBe(404);
+  expect(github.sent).toStrictEqual([]);
+});
 
 test("stale data: the import workflow enabled, then dispatched on main, with the token and GitHub's API headers", async () => {
   const github = gitHub();
   await start({ fetch: github.fetch });
   await servedSince("-36 days");
 
-  const res = await runCron();
+  await api.daily();
 
-  expect(res.status).toBe(204);
   expect(github.sent).toMatchObject([
     { url: ENABLE_URL, method: "PUT", headers: GITHUB_HEADERS },
     { url: DISPATCH_URL, method: "POST", headers: GITHUB_HEADERS },
@@ -133,55 +136,13 @@ test("stale data: the import workflow enabled, then dispatched on main, with the
   });
 });
 
-describe.each([
-  ["no Authorization header", null],
-  ["another secret", "Bearer test-only-not-the-cron-secret-0123456789"],
-  ["the secret without its scheme", CRON_AUTHORIZATION.slice("Bearer ".length)],
-])("a cron call with %s", (_, authorization) => {
-  test("401, and neither prune nor dispatch runs", async () => {
-    const github = gitHub();
-    await start({ fetch: github.fetch });
-    await servedSince("-36 days");
-    await seedUsage(api, "cron-test", "2026-09-01", 1);
-
-    const res = await runCron(authorization);
-
-    expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ code: "cron_unauthorized" });
-    expect(res.headers.get("www-authenticate")).toMatch(/^Bearer /);
-    expect(github.sent).toStrictEqual([]);
-    expect(await usageDays()).toStrictEqual(["2026-09-01"]);
-  });
-});
-
-describe.each([
-  ["unset", undefined],
-  ["the example placeholder", "replace-with-32-plus-random-characters"],
-  ["shorter than 32 characters", "short-cron-secret"],
-])("CRON_SECRET %s", (_, secret) => {
-  test("503 even to a caller sending that value, and nothing runs", async () => {
-    const github = gitHub();
-    await start({ fetch: github.fetch, vars: { CRON_SECRET: secret } });
-    await servedSince("-36 days");
-    await seedUsage(api, "cron-test", "2026-09-01", 1);
-
-    const res = await runCron(`Bearer ${secret}`);
-
-    expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ code: "cron_disabled" });
-    expect(github.sent).toStrictEqual([]);
-    expect(await usageDays()).toStrictEqual(["2026-09-01"]);
-  });
-});
-
 test("data switched to within STALE_AFTER_DAYS: no call, and a data_fresh line", async () => {
   const github = gitHub();
   await start({ fetch: github.fetch });
   await servedSince("-34 days");
 
-  const res = await runCron();
+  await api.daily();
 
-  expect(res.status).toBe(204);
   expect(logged("data_fresh")).toMatchObject([{ buildId: "20260910T030000Z" }]);
   expect(github.sent).toStrictEqual([]);
 });
@@ -191,7 +152,7 @@ test("a pointer never switched to a build: a dispatch, however recent its switch
   await start({ fetch: github.fetch, serve: false });
   await servedSince("-1 hours");
 
-  await runCron();
+  await api.daily();
 
   expect(github.sent.map((request) => request.url)).toStrictEqual([
     ENABLE_URL,
@@ -204,7 +165,7 @@ test("STALE_AFTER_DAYS set as env text: data older than it is stale", async () =
   await start({ fetch: github.fetch, vars: { STALE_AFTER_DAYS: "10" } });
   await servedSince("-12 days");
 
-  await runCron();
+  await api.daily();
 
   expect(github.sent.map((request) => request.url)).toStrictEqual([
     ENABLE_URL,
@@ -217,7 +178,7 @@ test("stale data last dispatched 50 hours ago: no call, skipped as dispatched_re
   await start({ fetch: github.fetch });
   await servedSince("-40 days", "-50 hours");
 
-  await runCron();
+  await api.daily();
 
   expect(logged("import_dispatch_skipped")).toMatchObject([
     { reason: "dispatched_recently" },
@@ -230,7 +191,7 @@ test("stale data last dispatched 80 hours ago: dispatched again", async () => {
   await start({ fetch: github.fetch });
   await servedSince("-40 days", "-80 hours");
 
-  await runCron();
+  await api.daily();
 
   expect(github.sent.map((request) => request.url)).toStrictEqual([
     ENABLE_URL,
@@ -238,26 +199,25 @@ test("stale data last dispatched 80 hours ago: dispatched again", async () => {
   ]);
 });
 
-test("a dispatch GitHub accepts is stamped, so a second run of the cron makes no call", async () => {
+test("a dispatch GitHub accepts is stamped, so a second run makes no call", async () => {
   const github = gitHub();
   await start({ fetch: github.fetch });
   await servedSince("-36 days");
 
-  await runCron();
-  await runCron();
+  await api.daily();
+  await api.daily();
 
   expect(github.sent).toHaveLength(2);
   expect(await lastDispatch()).toStrictEqual({ status: 204, justNow: 1 });
 });
 
-test("two runs of the cron at once dispatch once", async () => {
+test("two runs at once dispatch once", async () => {
   const github = gitHub();
   await start({ fetch: github.fetch });
   await servedSince("-36 days");
 
-  const runs = await Promise.all([runCron(), runCron()]);
+  await Promise.all([api.daily(), api.daily()]);
 
-  expect(runs.map((res) => res.status)).toStrictEqual([204, 204]);
   expect(github.sent.map((request) => request.url)).toStrictEqual([
     ENABLE_URL,
     DISPATCH_URL,
@@ -274,9 +234,8 @@ test("GitHub refusing the dispatch (401): recorded with its status and body, the
   await servedSince("-36 days");
   await seedUsage(api, "cron-test", "2026-09-01", 1);
 
-  const res = await runCron();
+  await api.daily();
 
-  expect(res.status).toBe(204);
   expect(await lastDispatch()).toStrictEqual({ status: 401, justNow: 1 });
   expect(logged("import_dispatched")).toMatchObject([
     { level: "error", status: 401, body: '{"message":"Bad credentials"}' },
@@ -301,9 +260,8 @@ test("GitHub refusing to enable the workflow (403): no dispatch, the status reco
   await servedSince("-36 days");
   await seedUsage(api, "cron-test", "2026-09-01", 1);
 
-  const res = await runCron();
+  await api.daily();
 
-  expect(res.status).toBe(204);
   expect(github.sent.map((request) => request.url)).toStrictEqual([ENABLE_URL]);
   expect(await lastDispatch()).toStrictEqual({ status: 403, justNow: 1 });
   expect(logged("import_enable_failed")).toMatchObject([
@@ -315,7 +273,7 @@ test("GitHub refusing to enable the workflow (403): no dispatch, the status reco
   expect(await usageDays()).toStrictEqual([]);
 });
 
-test("a prune that fails still leaves the freshness guard to run, and the run answers 500", async () => {
+test("a prune that fails still leaves the freshness guard to run, and the run rejects with the prune's error", async () => {
   const github = gitHub();
   await start({
     fetch: github.fetch,
@@ -323,19 +281,15 @@ test("a prune that fails still leaves the freshness guard to run, and the run an
   });
   await servedSince("-36 days");
 
-  const res = await runCron();
+  await expect(api.daily()).rejects.toThrow("app database unreachable");
 
-  expect(res.status).toBe(500);
   expect(github.sent.map((request) => request.url)).toStrictEqual([
     ENABLE_URL,
     DISPATCH_URL,
   ]);
-  expect(logged("internal_error")).toMatchObject([
-    { cause: "Error: app database unreachable" },
-  ]);
 });
 
-test("the daily cron prunes usage rows more than 7 days older than its run, and keeps the rest", async () => {
+test("the daily run prunes usage rows more than 7 days older than its run, and keeps the rest", async () => {
   await start();
   api.clock.set("2026-10-20T03:17:00Z");
   for (const day of [
@@ -348,9 +302,8 @@ test("the daily cron prunes usage rows more than 7 days older than its run, and 
     await seedUsage(api, "prune-test", day, 1);
   }
 
-  const res = await runCron();
+  await api.daily();
 
-  expect(res.status).toBe(204);
   expect(await usageDays()).toStrictEqual([
     "2026-10-13",
     "2026-10-19",
@@ -370,9 +323,8 @@ describe.each([
     });
     await servedSince("-40 days");
 
-    const res = await runCron();
+    await api.daily();
 
-    expect(res.status).toBe(204);
     expect(github.sent).toStrictEqual([]);
     expect(logged("import_dispatch_skipped")).toStrictEqual([
       {
@@ -389,14 +341,13 @@ describe.each([
   ["REDISPATCH_AFTER_HOURS", "0"],
   ["GITHUB_REPO", "better-giving/nonprofits/../other"],
 ])("stale data with %s set to %j", (name, value) => {
-  test("no call, skipped as invalid_config naming the var, the run still 204", async () => {
+  test("no call, skipped as invalid_config naming the var, the run still done", async () => {
     const github = gitHub();
     await start({ fetch: github.fetch, vars: { [name]: value } });
     await servedSince("-40 days");
 
-    const res = await runCron();
+    await api.daily();
 
-    expect(res.status).toBe(204);
     expect(github.sent).toStrictEqual([]);
     const [skipped] = logged("import_dispatch_skipped");
     expect(skipped).toMatchObject({ level: "error", reason: "invalid_config" });

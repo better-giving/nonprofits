@@ -20,8 +20,8 @@ apps.irs.gov
 api.turso.tech
 *.turso.io
 mcp.turso.ai
-vercel.com
-api.vercel.com
+api.cloudflare.com
+developers.cloudflare.com
 ```
 
 ## Setup script

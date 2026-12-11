@@ -26,7 +26,7 @@ function lookupFrom(headers: Record<string, string>, ein = "530196605") {
   return api.app.request(`/v1/orgs/${ein}`, { headers });
 }
 
-const from = (ip: string) => ({ "x-real-ip": ip });
+const from = (ip: string) => ({ "cf-connecting-ip": ip });
 
 describe("keyless quota", () => {
   test("an IP gets 25 requests a UTC day; the 26th is 429 with Retry-After to UTC midnight, and another IP is still served", async () => {
@@ -97,15 +97,15 @@ describe("keyless quota", () => {
     expect(await countedPerClient()).toStrictEqual([DAILY]);
   });
 
-  test("a client-set IP header beside the platform's is ignored: the request counts as the platform's IP", async () => {
+  test("a client-set IP header beside Cloudflare's is ignored: the request counts as cf-connecting-ip's IP", async () => {
     await start();
     expect((await lookupFrom(from("203.0.113.40"))).status).toBe(200);
 
     const spoofed = await lookupFrom({
-      "x-real-ip": "203.0.113.40",
-      "x-forwarded-for": "198.51.100.1",
-      "x-vercel-forwarded-for": "198.51.100.2",
-      "cf-connecting-ip": "198.51.100.3",
+      "cf-connecting-ip": "203.0.113.40",
+      "x-real-ip": "198.51.100.1",
+      "x-forwarded-for": "198.51.100.2",
+      "true-client-ip": "198.51.100.3",
     });
 
     expect(spoofed.status).toBe(429);
@@ -124,6 +124,25 @@ describe("keyless quota", () => {
     await start();
     expect((await lookupFrom({})).status).toBe(200);
     expect((await lookupFrom({})).status).toBe(429);
+  });
+
+  test("a blank cf-connecting-ip, or only a client-set IP header, counts as the one client with no IP: ip:unknown", async () => {
+    await start();
+    for (const headers of [
+      {},
+      { "cf-connecting-ip": "  " },
+      { "x-real-ip": "198.51.100.4", "x-forwarded-for": "198.51.100.5" },
+    ]) {
+      expect((await lookupFrom(headers)).status).toBe(200);
+      api.clock.advance(MINUTE_MS);
+    }
+
+    const rows = await api.appDb.client.execute(
+      "SELECT subject, requests FROM key_usage WHERE subject LIKE 'ip:%'",
+    );
+    expect(rows.rows.map((row) => [row.subject, row.requests])).toStrictEqual([
+      ["ip:unknown", 3],
+    ]);
   });
 
   test("an invalid EIN or search isn't counted: the IP's one request a minute is still served after them", async () => {

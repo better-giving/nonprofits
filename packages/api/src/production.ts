@@ -1,13 +1,8 @@
-import {
-  type AppDbEnv,
-  appDbClient,
-  type DataDbEnv,
-  dataDbClient,
-} from "@nonprofits/db/node";
+import type { Client } from "@libsql/client";
+import type { AppDbEnv, DataDbEnv } from "@nonprofits/db/web";
 import type { ApiVars, AppDeps } from "./app.ts";
-import { firewallLimiters } from "./firewall-limiter.ts";
-import { vercelSearchCache } from "./search-cache.ts";
 import { isSecretSet, PLACEHOLDER_PREFIX } from "./secret.ts";
+import type { Limiters } from "./workers-limiter.ts";
 
 /**
  * What a deployment needs of a var: `secret` is required and held to
@@ -20,7 +15,6 @@ const APP_VARS = {
   IP_HASH_SECRET: "secret",
   BETTER_AUTH_SECRET: "secret",
   ADMIN_TOKEN: "secret",
-  CRON_SECRET: "secret",
   GITHUB_DISPATCH_TOKEN: "optional",
   GITHUB_REPO: "optional",
   STALE_AFTER_DAYS: "optional",
@@ -35,18 +29,14 @@ const DB_VARS = {
   TURSO_DATA_DB_TOKEN: "secret",
 } as const satisfies Record<keyof AppDbEnv | keyof DataDbEnv, Need>;
 
-/** Read by `@vercel/firewall` itself: salts the rate-limit keys it sends to the Firewall. */
-const SDK_VARS = { RATE_LIMIT_SECRET: "optional" } as const;
-
 /**
  * Every var an operator sets for the deployed app; `.env.example` lists the
- * same names. Vars the platform provides (`VERCEL_GIT_*`, `NODE_ENV`,
- * `RUNTIME_CACHE_*`, `@vercel/firewall`'s own) are left out on purpose.
+ * same names. The platform's own bindings (the four rate limiters, named in
+ * `workers-limiter.ts`) are left out on purpose: `cloudflare.config.ts` sets them.
  */
 export const PRODUCTION_ENV: Readonly<Record<string, Need>> = {
   ...APP_VARS,
   ...DB_VARS,
-  ...SDK_VARS,
 };
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -75,39 +65,37 @@ export function missingEnv(env: Env): string[] {
     .map(([name]) => name);
 }
 
-/** `owner/repo` of the GitHub repository Vercel built this deployment from, if it was. */
-function deployedRepo(env: Env): string | undefined {
-  const owner = valueOf(env, "VERCEL_GIT_REPO_OWNER");
-  const slug = valueOf(env, "VERCEL_GIT_REPO_SLUG");
-  return env.VERCEL_GIT_PROVIDER === "github" && owner && slug
-    ? `${owner}/${slug}`
-    : undefined;
-}
-
+/** The app vars of `env`; an unset `GITHUB_REPO` stays so, and the freshness check falls back to `FRESHNESS_DEFAULTS`. */
 function varsOf(env: Env): ApiVars {
   const vars: ApiVars = {};
   for (const name of Object.keys(APP_VARS) as (keyof ApiVars)[]) {
     vars[name] = valueOf(env, name);
   }
-  // a fork deployed from its own repository dispatches its own import workflow
-  vars.GITHUB_REPO ??= deployedRepo(env);
   return vars;
 }
 
-/** The app's deps on Vercel, from an `env` that `missingEnv` passes. */
-export function productionDeps(env: Env): AppDeps {
+/** What the Worker brings that isn't in its vars: its database drivers, its limiters and its cache. */
+export interface Platform {
+  appDbClient: (env: AppDbEnv) => Client;
+  dataDbClient: (url: string, env: DataDbEnv) => Client;
+  limiters: Limiters;
+  searchCache: AppDeps["searchCache"];
+}
+
+/** The app's deps on a Worker, from an `env` that `missingEnv` passes. */
+export function productionDeps(env: Env, platform: Platform): AppDeps {
   const dbEnv = {
     TURSO_APP_DB_URL: valueOf(env, "TURSO_APP_DB_URL"),
     TURSO_APP_DB_TOKEN: valueOf(env, "TURSO_APP_DB_TOKEN"),
     TURSO_DATA_DB_TOKEN: valueOf(env, "TURSO_DATA_DB_TOKEN"),
   };
   return {
-    appDb: appDbClient(dbEnv),
-    openDataDb: (url) => dataDbClient(url, dbEnv),
-    ...firewallLimiters(),
-    searchCache: vercelSearchCache(),
+    appDb: platform.appDbClient(dbEnv),
+    openDataDb: (url) => platform.dataDbClient(url, dbEnv),
+    ...platform.limiters,
+    searchCache: platform.searchCache,
     now: () => new Date(),
-    fetch,
+    fetch: (input, init) => fetch(input, init),
     vars: varsOf(env),
   };
 }

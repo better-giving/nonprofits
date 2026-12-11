@@ -1,7 +1,6 @@
 import { defaultKeyHasher } from "@better-auth/api-key";
 import type { Client } from "@libsql/client";
 import type { Result } from "@nonprofits/core";
-import { ipAddress } from "@vercel/functions";
 import { clientSubject } from "./client.ts";
 import {
   readStoredKey,
@@ -29,9 +28,10 @@ export interface ClientRequest {
   /** The key sent as `Authorization: Bearer <key>`; null: no `Authorization` header, so the request is keyless. */
   credential: string | null;
   /**
-   * The client's IP from `x-real-ip`, which Vercel sets on every request and
-   * overwrites when a client sends its own: a header a client can set
-   * would let it mint fresh quota by rotating it.
+   * The client's IP from `cf-connecting-ip`, which Cloudflare sets on every
+   * request and overwrites when a client sends its own: a header a client can
+   * set would let it mint fresh quota by rotating it. Null off Cloudflare, as
+   * in local dev, where no proxy sets it.
    */
   clientIp: string | null;
 }
@@ -50,7 +50,7 @@ function bearerCredential(authorization: string | null): string | null {
 export function clientRequestOf(request: Request): ClientRequest {
   return {
     credential: bearerCredential(request.headers.get("authorization")),
-    clientIp: ipAddress(request) ?? null,
+    clientIp: request.headers.get("cf-connecting-ip")?.trim() || null,
   };
 }
 

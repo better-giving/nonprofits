@@ -67,8 +67,8 @@ export const ROWS_WRITTEN = { metered: 2, whitelisted: 1, refused: 0 };
 // the row, `key_limits`), a quota or ceiling refusal about 5 (the counters).
 // No ceiling bounds those reads; only the per-minute limiters do, per
 // client (a made-up key's only bound is the 600-a-minute `keyedRequests`
-// cap), and the in-memory ones count per instance until the platform's
-// limits run in front of the app.
+// cap). On the Worker those are Workers Rate Limiting bindings, which count
+// per Cloudflare location, not service-wide.
 
 /** Rows Turso's free plan reads a day across a 31-day month. */
 export const DAILY_ROWS_READ = Math.floor(500_000_000 / 31);

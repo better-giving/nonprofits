@@ -4,5 +4,5 @@
     // `node src/dev.ts` strips types without transforming: no enums or parameter properties
     "erasableSyntaxOnly": true
   },
-  "include": ["src", "server.ts", "build.ts"]
+  "include": ["src", "vite.config.ts", "cloudflare.config.ts"]
 }
