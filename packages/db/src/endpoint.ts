@@ -23,8 +23,24 @@ export function isLocalUrl(url: string): boolean {
   return url.startsWith("file:") || url === ":memory:";
 }
 
+/**
+ * The `createClient` config for a remote `url`: with `authToken` when set,
+ * without one only for `turso dev`'s loopback server. Throws naming
+ * `tokenVar` otherwise, never the token's value.
+ */
+export function remoteConfig(
+  url: string,
+  authToken: string | undefined,
+  tokenVar: string,
+): { url: string; authToken?: string } {
+  if (authToken) return { url, authToken };
+  if (isLoopbackHttp(url)) return { url };
+  // the server would answer 401 on the first query instead
+  throw new Error(`${tokenVar} is not set`);
+}
+
 /** `turso dev`'s server, which takes no token. */
-export function isLoopbackHttp(url: string): boolean {
+function isLoopbackHttp(url: string): boolean {
   const { protocol, hostname } = new URL(url);
   return (
     protocol === "http:" &&

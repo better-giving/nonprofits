@@ -7,7 +7,7 @@ import {
   type AppDbEnv,
   type DataDbEnv,
   isLocalUrl,
-  isLoopbackHttp,
+  remoteConfig,
 } from "./endpoint.ts";
 
 export type { AppDbEnv, DataDbEnv } from "./endpoint.ts";
@@ -20,10 +20,7 @@ function connect(
   if (isLocalUrl(url)) {
     throw new Error(`${url} is a local database, which a Worker can't open`);
   }
-  if (authToken) return createClient({ url, authToken });
-  if (isLoopbackHttp(url)) return createClient({ url });
-  // the server would answer 401 on the first query instead
-  throw new Error(`${tokenVar} is not set`);
+  return createClient(remoteConfig(url, authToken, tokenVar));
 }
 
 /** A client on the app database `env` names: auth, usage, and the served-database pointer. */
