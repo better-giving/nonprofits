@@ -107,7 +107,7 @@ pnpm --filter @nonprofits/api build      # cf build: Vite+ bundles src/worker.ts
 pnpm --filter @nonprofits/api deploy     # cf deploy
 ```
 
-The build writes the Worker to `packages/api/.cloudflare/output` (gitignored). `cf deploy` creates `nonprofits-api` on your account, with the rate-limit bindings, the Cron Trigger and a `workers.dev` address that `cf deploy` prints. A Worker with no secrets answers every request with a 503 `server_misconfigured` naming the variables it still needs: that is the next step. If `cf deploy` stops because a secret it declares isn't set yet, set that secret as step 8 shows, then deploy again.
+The build writes the Worker to `packages/api/.cloudflare/output` (gitignored). `cf deploy` creates `nonprofits-api` on your account, with the rate-limit bindings, the Cron Trigger and a `workers.dev` address that `cf deploy` prints. Until step 8 sets the secrets, the Worker answers every request with a 503 `server_misconfigured` naming the variables it still needs. If `cf deploy` refuses because a secret declared in `cloudflare.config.ts` isn't set, upload the secrets with this first version instead: write step 8's six `NAME=value` lines to `packages/api/.env.secrets` (gitignored), run `pnpm --filter @nonprofits/api exec cf deploy --secrets-file .env.secrets`, then delete the file.
 
 The four per-minute limits are Workers Rate Limiting bindings declared in `cloudflare.config.ts`, so no dashboard rule needs creating. Each binding's namespace ID must be unique on your account; if one of `1001` to `1004` is taken, change it in that file.
 
@@ -148,7 +148,17 @@ To build and deploy on each push instead of from your machine, connect your fork
 
 `cf` is a devDependency of `packages/api`, so the build's install provides it. A push to `main` deploys production, and a branch or pull request deploys a preview named for the branch; `cf previews deploy` prints its URLs. Check the dashboard's build settings against [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) if a field is named differently.
 
-A preview runs a branch's code on the same account. Check which secrets and bindings it sees with `cf workers secrets` before you rely on one; a preview that has none of the secrets answers 503 `server_misconfigured`, on purpose, and one that has production's can write your production usage counters and mint keys.
+A preview runs a branch's code on the same account, and it does not inherit production's secrets: step 8 set them on production only, so a preview answers every request with 503 `server_misconfigured`, on purpose. `cf workers secrets list --worker nonprofits-api` lists production's secrets, not a preview's. A preview's secrets come from the Worker's **Previews Base** configuration: in the dashboard, open the Worker's **Settings**, and under **Variables and secrets** select **Previews Base**. A new preview takes the Base secrets when it is created; changing them later leaves existing previews as they are.
+
+To get previews that serve real responses, set step 8's secrets in Previews Base, never reusing a production value:
+
+- A separate app database and its own token for `TURSO_APP_DB_URL` and `TURSO_APP_DB_TOKEN` (`turso db create nonprofits-app-preview --group nonprofits`, then migrate it as step 3 does, in a new shell so production's values can't leak in), and a second group read-only token from `turso group tokens create nonprofits --read-only --expiration never` as `TURSO_DATA_DB_TOKEN`. The group token also reads the production app database, which holds the key store, and a preview runs a branch's code with that access.
+- The migrate leaves the preview database's pointer unset, so previews answer 503 `data_unavailable` until you copy production's `served_database` row into it (`database_name`, `database_url`, `build_id` and `switched_at`, with `turso db shell`). The import deletes last month's data database once the new one serves, so repeat the copy after each monthly import.
+- Newly generated `IP_HASH_SECRET`, `BETTER_AUTH_SECRET` and `ADMIN_TOKEN`.
+- `SERVICE_KEYLESS_DAILY_LIMIT` and `SERVICE_KEY_DAILY_LIMIT` set low, such as `100`. A preview counts its own daily ceilings but reads from the same Turso plan, and once the plan's monthly reads run out, production answers 503 too.
+- No `GITHUB_DISPATCH_TOKEN`, so a preview can never start the import. Cloudflare runs Cron Triggers on production only, so a preview's daily run never fires and its usage rows are never pruned.
+
+Previews share the four rate-limit bindings' namespaces with production, so a client's preview requests count against its production per-minute limits. To count them apart, give previews their own namespace IDs from the function form of `cloudflare.config.ts`, `defineConfig(({ isPreview }) => ...)`.
 
 ## 10. Issue an API key
 

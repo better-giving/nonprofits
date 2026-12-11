@@ -18,7 +18,7 @@ pnpm install --frozen-lockfile
 pnpm check
 ```
 
-`pnpm check` (root `package.json`) is the gate a change has to pass: Biome, then typecheck, then the whole Vitest suite. Run the suite whole rather than a filtered subset: ~8 s wall on 8 cores (43 files, measured 2026-11-02).
+`pnpm check` (root `package.json`) is the gate a change has to pass: Biome, then typecheck, then the whole Vitest suite. Run the suite whole rather than a filtered subset. It includes a `cf build` of the Worker (`packages/api/src/deploy.test.ts`, with a 120 s timeout), so it takes longer than a pure unit run.
 
 Before a commit, `.claude/skills/verify/` runs the quick pair: `pnpm exec biome check .`, then `pnpm typecheck`. `pnpm format` leaves import order alone, which `biome check` also gates; `pnpm exec biome check --write .` fixes both.
 
