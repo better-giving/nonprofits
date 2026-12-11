@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import type { Client } from "@libsql/client";
 import { appDbFixture, type LocalDb } from "@nonprofits/db/fixture";
 import { appDbClient, dataDbClient } from "@nonprofits/db/node";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
@@ -15,6 +16,7 @@ import {
   KEYLESS_MCP_REQUESTS_PER_MINUTE,
 } from "./quota.ts";
 import { memorySearchCache } from "./search-cache.ts";
+import { failingDb } from "./test-support.ts";
 import { createWorker, type WorkerEnv } from "./worker-handler.ts";
 import { RATE_LIMIT_BINDINGS } from "./workers-limiter.ts";
 
@@ -74,15 +76,21 @@ const NEEDED = Object.entries(PRODUCTION_ENV)
   .filter(([, need]) => need !== "optional")
   .map(([name]) => name);
 
-/** The Worker's own `fetch` and `scheduled`, over drivers and bindings that run in Node. */
-function nodeWorker(onBuild: () => void = () => {}) {
+/**
+ * The Worker's own `fetch` and `scheduled`, over drivers and bindings that run
+ * in Node; `appDbAs` wraps each app database client it opens.
+ */
+function nodeWorker({
+  onBuild = () => {},
+  appDbAs = (db: Client) => db,
+}: { onBuild?: () => void; appDbAs?: (db: Client) => Client } = {}) {
   const now = () => new Date();
   const perMinute = (limit: number) =>
     memoryRateLimiter({ limit, periodSeconds: BURST_PERIOD_SECONDS, now });
   return createWorker(() => {
     onBuild();
     return {
-      appDbClient,
+      appDbClient: (env) => appDbAs(appDbClient(env)),
       dataDbClient,
       limiters: {
         keylessBurst: perMinute(KEYLESS_LIMITS.perMinute),
@@ -102,6 +110,29 @@ function context() {
     ctx: { waitUntil: (promise: Promise<unknown>) => pending.push(promise) },
     settled: () => Promise.allSettled(pending),
   };
+}
+
+/** A global fetch that rejects every call, so nothing reaches the network. */
+function stubOffline() {
+  const fetch: typeof globalThis.fetch = async () => {
+    throw new Error("network unreachable");
+  };
+  vi.stubGlobal("fetch", fetch);
+}
+
+/** The JSON lines a quieted console was given for `event`. */
+function logged(event: string): Record<string, unknown>[] {
+  return (["log", "warn", "error"] as const)
+    .flatMap((level) =>
+      vi
+        .mocked(console[level])
+        .mock.calls.flatMap(([line]) =>
+          typeof line === "string" && line.startsWith("{")
+            ? [JSON.parse(line)]
+            : [],
+        ),
+    )
+    .filter((entry) => entry.event === event);
 }
 
 /** A global fetch answering 204 to every call, recording each URL. */
@@ -233,7 +264,16 @@ describe("cloudflare.config.ts, as `cf build` reads it", () => {
     const { ctx, settled } = context();
     await worker.scheduled({}, env, ctx);
     const [run] = await settled();
-    expect(run?.status).toBe("rejected");
+    expect(run).toMatchObject({
+      status: "rejected",
+      reason: expect.any(Error),
+    });
+    const reason = (run as PromiseRejectedResult).reason as Error;
+    // the database it couldn't reach, not an env it refused to start from
+    expect(reason.message).not.toMatch(/server_misconfigured|local database/);
+    expect(logged("daily_failed")).toMatchObject([
+      { cause: `${reason.name}: ${reason.message}` },
+    ]);
 
     const misconfigured = await worker.fetch(
       new Request("https://nonprofits.test/v1/orgs/530196605"),
@@ -244,6 +284,44 @@ describe("cloudflare.config.ts, as `cf build` reads it", () => {
       code: "server_misconfigured",
       detail: expect.stringMatching(/\bADMIN_TOKEN\b/),
     });
+  });
+
+  test("the built Worker started on an app database url it can't open answers 503 and fails its cron run, logging both", async () => {
+    quiet();
+    const worker = (
+      await import(
+        /* @vite-ignore */ new URL("bundle/index.js", BUILD_OUTPUT).href
+      )
+    ).default;
+    // `:memory:` passes `missingEnv`; the Workers driver refuses a local database
+    const env: WorkerEnv = { ...COMPLETE_ENV, TURSO_APP_DB_URL: ":memory:" };
+    for (const path of ["/v1/orgs/530196605", "/admin/keys"]) {
+      const response = await worker.fetch(
+        new Request(`https://nonprofits.test${path}`),
+        env,
+      );
+      expect(response.status, path).toBe(503);
+      const body = await response.json();
+      expect(body, path).toMatchObject({ code: "server_misconfigured" });
+      expect(JSON.stringify(body), path).not.toContain(":memory:");
+    }
+    expect(logged("server_misconfigured")).toMatchObject([
+      { cause: expect.stringContaining("is a local database") },
+    ]);
+
+    const { ctx, settled } = context();
+    await worker.scheduled({}, env, ctx);
+    expect(await settled()).toMatchObject([
+      {
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: expect.stringContaining("is a local database"),
+        }),
+      },
+    ]);
+    expect(logged("daily_failed")).toMatchObject([
+      { cause: expect.stringContaining("is a local database") },
+    ]);
   });
 });
 
@@ -270,19 +348,52 @@ describe("the Worker's entry points", () => {
   });
 
   test("build the app once per env, across requests and cron runs", async () => {
+    quiet();
+    stubOffline();
     appDb = await appDbFixture();
     let built = 0;
-    const worker = nodeWorker(() => {
-      built += 1;
+    const worker = nodeWorker({
+      onBuild: () => {
+        built += 1;
+      },
     });
     const env = { ...COMPLETE_ENV, TURSO_APP_DB_URL: appDb.url };
     await worker.fetch(new Request("https://nonprofits.test/x"), env);
     await worker.fetch(new Request("https://nonprofits.test/y"), env);
-    await worker.scheduled({}, env, context().ctx);
+    const { ctx, settled } = context();
+    await worker.scheduled({}, env, ctx);
+    await settled();
     expect(built).toBe(1);
 
     await worker.fetch(new Request("https://nonprofits.test/x"), { ...env });
     expect(built).toBe(2);
+  });
+
+  test("log a failing cron run as daily_failed, and reject it with its error", async () => {
+    quiet();
+    stubGitHub();
+    appDb = await appDbFixture();
+    const worker = nodeWorker({
+      appDbAs: (db) => failingDb(db, /DELETE FROM key_usage/),
+    });
+    const { ctx, settled } = context();
+    await worker.scheduled(
+      {},
+      { ...COMPLETE_ENV, TURSO_APP_DB_URL: appDb.url },
+      ctx,
+    );
+
+    expect(await settled()).toMatchObject([
+      {
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: "app database unreachable",
+        }),
+      },
+    ]);
+    expect(logged("daily_failed")).toMatchObject([
+      { cause: "Error: app database unreachable" },
+    ]);
   });
 });
 

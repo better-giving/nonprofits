@@ -126,6 +126,25 @@ describe("keyless quota", () => {
     expect((await lookupFrom({})).status).toBe(429);
   });
 
+  test("a blank cf-connecting-ip, or only a client-set IP header, counts as the one client with no IP: ip:unknown", async () => {
+    await start();
+    for (const headers of [
+      {},
+      { "cf-connecting-ip": "  " },
+      { "x-real-ip": "198.51.100.4", "x-forwarded-for": "198.51.100.5" },
+    ]) {
+      expect((await lookupFrom(headers)).status).toBe(200);
+      api.clock.advance(MINUTE_MS);
+    }
+
+    const rows = await api.appDb.client.execute(
+      "SELECT subject, requests FROM key_usage WHERE subject LIKE 'ip:%'",
+    );
+    expect(rows.rows.map((row) => [row.subject, row.requests])).toStrictEqual([
+      ["ip:unknown", 3],
+    ]);
+  });
+
   test("an invalid EIN or search isn't counted: the IP's one request a minute is still served after them", async () => {
     await start();
     const ip = from("203.0.113.50");
