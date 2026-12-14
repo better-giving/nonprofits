@@ -36,9 +36,8 @@ export default defineConfig(({ isPreview }) => ({
     compatibilityFlags: ["nodejs_compat"],
     observability: { enabled: true },
     previewUrls: true,
-    // A preview upload is rejected outright when the build output carries
-    // `triggers`, and Cloudflare runs Cron Triggers on production anyway, so
-    // the daily run is declared for every build but a preview's.
+    // Cloudflare rejects a preview upload that declares a Cron Trigger and
+    // runs Cron Triggers on production only, so a preview build gets none.
     triggers: isPreview ? [] : [triggers.scheduled({ schedule: "17 3 * * *" })],
     env: {
       ...secrets,
