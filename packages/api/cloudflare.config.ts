@@ -28,7 +28,7 @@ const secrets = Object.fromEntries(
     .map(([name]) => [name, bindings.secret()]),
 );
 
-export default defineConfig({
+export default defineConfig(({ isPreview }) => ({
   worker: {
     name: "nonprofits-api",
     entrypoint,
@@ -36,7 +36,10 @@ export default defineConfig({
     compatibilityFlags: ["nodejs_compat"],
     observability: { enabled: true },
     previewUrls: true,
-    triggers: [triggers.scheduled({ schedule: "17 3 * * *" })],
+    // A preview upload is rejected outright when the build output carries
+    // `triggers`, and Cloudflare runs Cron Triggers on production anyway, so
+    // the daily run is declared for every build but a preview's.
+    triggers: isPreview ? [] : [triggers.scheduled({ schedule: "17 3 * * *" })],
     env: {
       ...secrets,
       [RATE_LIMIT_BINDINGS.keylessBurst]: perMinute(
@@ -57,4 +60,4 @@ export default defineConfig({
       ),
     },
   },
-});
+}));
