@@ -156,9 +156,9 @@ To get previews that serve real responses, set step 8's secrets in Previews Base
 - The migrate leaves the preview database's pointer unset, so previews answer 503 `data_unavailable` until you copy production's `served_database` row into it (`database_name`, `database_url`, `build_id` and `switched_at`, with `turso db shell`). The import deletes last month's data database once the new one serves, so repeat the copy after each monthly import.
 - Newly generated `IP_HASH_SECRET`, `BETTER_AUTH_SECRET` and `ADMIN_TOKEN`.
 - `SERVICE_KEYLESS_DAILY_LIMIT` and `SERVICE_KEY_DAILY_LIMIT` set low, such as `100`. A preview counts its own daily ceilings but reads from the same Turso plan, and once the plan's monthly reads run out, production answers 503 too.
-- No `GITHUB_DISPATCH_TOKEN`, so a preview can never start the import. Cloudflare runs Cron Triggers on production only, so a preview's daily run never fires and its usage rows are never pruned.
+- No `GITHUB_DISPATCH_TOKEN`, so a preview can never start the import. Cloudflare runs Cron Triggers on production only and rejects a preview that declares one, so `cloudflare.config.ts` leaves the daily trigger out of a preview build: a preview's daily run never fires and its usage rows are never pruned.
 
-Previews share the four rate-limit bindings' namespaces with production, so a client's preview requests count against its production per-minute limits. To count them apart, give previews their own namespace IDs from the function form of `cloudflare.config.ts`, `defineConfig(({ isPreview }) => ...)`.
+Previews share the four rate-limit bindings' namespaces with production, so a client's preview requests count against its production per-minute limits. To count them apart, pick each binding's namespace ID on `isPreview` in `cloudflare.config.ts`, the way its `triggers` field already does.
 
 ## 10. Issue an API key
 
