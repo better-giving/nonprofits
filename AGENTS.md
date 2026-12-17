@@ -1,6 +1,6 @@
 # nonprofits
 
-Claude Code loads this file from `.claude/CLAUDE.md`; Cursor loads it from `.cursor/rules/project.mdc`.
+Read .agents/rules/kru.md for Kru seats, skills, MCPs, and verify gates.
 
 ## Stack
 
@@ -20,7 +20,7 @@ pnpm check
 
 `pnpm check` (root `package.json`) is the gate a change has to pass: Biome, then typecheck, then the whole Vitest suite. Run the suite whole rather than a filtered subset. It includes a `cf build` of the Worker (`packages/api/src/deploy.test.ts`, with a 120 s timeout), so it takes longer than a pure unit run.
 
-Before a commit, `.claude/skills/verify/` runs the quick pair: `pnpm exec biome check .`, then `pnpm typecheck`. `pnpm format` leaves import order alone, which `biome check` also gates; `pnpm exec biome check --write .` fixes both.
+Before a commit, `.agents/skills/verify/` runs the quick pair: `pnpm exec biome check .`, then `pnpm typecheck`. `pnpm format` leaves import order alone, which `biome check` also gates; `pnpm exec biome check --write .` fixes both.
 
 How to run the API, mint a local key, or build a month of IRS data: [CONTRIBUTING.md](CONTRIBUTING.md). How the suite is laid out: [TESTING.md](TESTING.md).
 
@@ -39,18 +39,6 @@ How to run the API, mint a local key, or build a month of IRS data: [CONTRIBUTIN
 The Worker (`src/worker.ts`) opens its databases from `@nonprofits/db/web`, never `./node`, so no native libSQL binding is bundled; `packages/api/src/deploy.test.ts` builds it with `cf build` and fails on one. The four rate limiters are Workers Rate Limiting bindings declared in `packages/api/cloudflare.config.ts` from the limits in `quota.ts`.
 
 A new variable the api reads goes in `PRODUCTION_ENV` (`packages/api/src/production.ts`) and in `packages/api/.env.example`, a `required` or `secret` one as a `replace-with-` placeholder and an `optional` one empty; `packages/api/src/deploy.test.ts` fails when the two lists differ or when the example sets a `required` or `secret` variable to a value that would serve. A test runs only if its path matches `packages/*/{src,test}/**/*.test.ts` (`vitest.config.ts`).
-
-## Team
-
-Claude Code routes work to these `kru` seats, one per lane:
-
-- **api** → `kru:hono-builder` — `packages/api`, the Hono app serving `/v1`, `/mcp` and the admin key routes, and the Worker entry's daily run, plus `packages/core`'s lookup and search logic (hono 4.13.13, `@modelcontextprotocol/server` 2.2.0)
-- **platform** → `kru:cloudflare-builder` — `packages/api/cloudflare.config.ts`, `vite.config.ts` and `src/worker.ts`: deploy through `cf`, secrets, the daily Cron Trigger, the rate-limit bindings (`cf` 1.1.0, `@cloudflare/vite-plugin` 2.0.3, `vite-plus` 1.10.0)
-- **data** → `kru:turso-specialist` — `packages/db`'s schema, migrations and the served-database pointer, and every `@libsql/client` 0.18.0 call in `packages/api` and `packages/import`
-- **import** → `kru:extension-builder` — `packages/import`, the Node job that parses IRS bulk files into each month's SQLite file, and `.github/workflows/import.yml` (csv-parse 7.0.3, `@zip.js/zip.js` 2.18.2, fflate 0.8.3, saxes 6.0.0, undici 7.29.1)
-- **keys** → `kru:better-auth-specialist` — the API-key layer in `packages/api` and the key CLI in `packages/cli` (`better-auth` and `@better-auth/api-key` 1.7.7, on `kysely` 0.29.6)
-- **skills** → `kru:vitest` for vitest ^5.0.3 and `kru:zod` for zod 4.6.5 (`pnpm-workspace.yaml` catalog); `kru:api-design` for `/v1` routes and minted API keys
-- **mcp** → the `turso@turso` plugin (`.claude/settings.json`), its MCP at `mcp.turso.ai` signed in by the user; context7 (`.mcp.json`)
 
 ## Conventions
 
