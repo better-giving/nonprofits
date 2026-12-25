@@ -34,10 +34,7 @@ export interface DatedBody {
 
 /** A body served whole under `serve`'s date, one with its own date, or a handler that writes the response itself. */
 export type Route =
-  | string
-  | Uint8Array
-  | DatedBody
-  | ((res: ServerResponse) => void);
+  string | Uint8Array | DatedBody | ((res: ServerResponse) => void);
 
 /** Serves `routes` over loopback, each body but a `DatedBody` with `lastModified` as its Last-Modified. */
 export async function serve(

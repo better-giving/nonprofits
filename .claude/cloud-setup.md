@@ -49,13 +49,13 @@ try claude plugin enable cc-plugin-you-should-know@builtin --scope user
 try claude plugin marketplace add tursodatabase/turso-mcp
 try claude plugin install turso@turso --scope user
 
-# nonprofits: node 24 (`.nvmrc`, `engines`) and pnpm 12.4.2 (`packageManager`)
+# nonprofits: node 24 (`.nvmrc`, `engines`) and pnpm (`packageManager`)
 node_24() {
   f=$(curl -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt | grep -o 'node-v24[^ ]*-linux-x64.tar.xz') &&
     curl -fsSL "https://nodejs.org/dist/latest-v24.x/$f" | tar -xJ -C /usr/local --strip-components=1
 }
 try node_24
-try env SHELL=/bin/bash PNPM_VERSION=12.4.2 bash -c 'curl -fsSL https://get.pnpm.io/install.sh | sh -'
+try env SHELL=/bin/bash PNPM_VERSION=12.30.1 bash -c 'curl -fsSL https://get.pnpm.io/install.sh | sh -'
 
 node --version; pnpm --version; claude plugin list
 exit 0

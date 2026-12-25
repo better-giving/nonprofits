@@ -22,8 +22,8 @@ WHERE k.key = ?1`;
 /**
  * The `apikey` columns the plugin's `verifyApiKey` enforces and `authorize`
  * doesn't, at the values the plugin writes for a key issued with the
- * project's options (api-key 1.7.7). A row holding anything else carries a
- * rule `authorize` would skip, so it is refused.
+ * project's options. A row holding anything else carries a rule `authorize`
+ * would skip, so it is refused.
  */
 const PLUGIN_DEFAULTS = {
   configId: "default",
