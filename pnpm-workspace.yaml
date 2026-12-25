@@ -2,6 +2,8 @@ packages:
   - packages/*
 
 # Share Vite+'s core with the Cloudflare plugin and Vitest: one Vite, not two.
+# This version and the catalog's `vitest` are the ones `vite-plus` depends on, so
+# the three change together.
 overrides:
   vite: "npm:@voidzero-dev/vite-plus-core@8.4.5000"
 
