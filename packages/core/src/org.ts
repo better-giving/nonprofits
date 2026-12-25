@@ -14,9 +14,7 @@ export type FormType = "990" | "990-EZ" | "990-PF";
 
 /** BMF foundation code mapped to a status. */
 export type FoundationStatus =
-  | "public_charity"
-  | "private_foundation"
-  | "private_operating_foundation";
+  "public_charity" | "private_foundation" | "private_operating_foundation";
 
 /** A filing fact's source: the release file plus the return it came from. */
 export interface FilingCitation extends SourceFile {
